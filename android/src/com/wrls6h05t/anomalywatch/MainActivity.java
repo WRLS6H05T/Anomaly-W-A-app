@@ -509,9 +509,9 @@ public class MainActivity extends Activity {
         if (!s.usageGranted && s.trafficNote != null && !s.trafficNote.isEmpty()) {
             footNote.setText(s.trafficNote);
             footNote.setTextColor(WARN);
-        } else if (s.scanNote != null && !s.scanNote.isEmpty()) {
-            footNote.setText(s.scanNote);
-            footNote.setTextColor(PLAIN);
+        } else if (!s.dnsRunning) {
+            footNote.setText("flow list off · start capture in Traffic to watch connections");
+            footNote.setTextColor(MUTED_2);
         } else {
             footNote.setText("scanning every 4.0s · tap an alert to trust or dismiss");
             footNote.setTextColor(MUTED_2);
@@ -522,8 +522,8 @@ public class MainActivity extends Activity {
             lastStamp = stamp;
             rebuildRows();
         }
-        panelFoot.setText("showing " + adapter.getCount() + " · " + s.listeners + " listening · "
-                + s.appsKnown + " known apps · scan " + ago(s.updatedAt));
+        panelFoot.setText("showing " + adapter.getCount() + " · " + s.open + " open of "
+                + s.total + " flows · " + s.appsKnown + " known apps · scan " + ago(s.updatedAt));
     }
 
     private void rebuildRows() {
@@ -541,8 +541,8 @@ public class MainActivity extends Activity {
             if (s.dnsRunning) {
                 rows.add(captureControl());
             } else {
-                rows.add(hintCard("Capture plaintext DNS",
-                        "The socket table is closed to apps, so tap to relay traffic through a local tunnel: it records the domain of every plaintext DNS lookup, which travels in clear text to your resolver.", 2));
+                rows.add(hintCard("Capture DNS and flows",
+                        "Android does not expose another app's sockets, so tap to relay traffic through a local tunnel: it lists each TCP connection with its app and records the domain of every plaintext DNS lookup.", 2));
             }
             if (!s.usageGranted) rows.add(hintCard("Per-app traffic is hidden",
                     "Android only reports other apps' traffic after you grant Usage access. Tap this row, then enable Anomaly Watch."));
@@ -568,8 +568,12 @@ public class MainActivity extends Activity {
                 }
             }
             if (!s.conns.isEmpty()) {
-                rows.add(sectionLabel("RAW SOCKETS · " + s.conns.size()));
+                rows.add(sectionLabel("RELAYED FLOWS · " + s.conns.size() + " · "
+                        + s.open + " OPEN"));
                 for (Monitor.Conn c : s.conns) rows.add(socketRow(c));
+            } else if (s.dnsRunning) {
+                rows.add(emptyCard("No TCP flows yet",
+                        "Connections appear here as apps open them through the tunnel."));
             }
         } else if (tab == 2) {
             if (s.net != null) {
@@ -778,7 +782,10 @@ public class MainActivity extends Activity {
         proc.setEllipsize(android.text.TextUtils.TruncateAt.END);
         left.addView(proc);
 
-        TextView ep = text(arrow + " " + endpoint, 10f, 0xFFA9BED4, false);
+        String moved = (c.up > 0 || c.down > 0)
+                ? "  ·  ↑ " + Monitor.bytes(c.up) + " ↓ " + Monitor.bytes(c.down)
+                : "";
+        TextView ep = text(arrow + " " + endpoint + moved, 10f, 0xFFA9BED4, false);
         ep.setTypeface(Typeface.MONOSPACE);
         ep.setPadding(0, dp(3), 0, 0);
         ep.setMaxLines(1);
@@ -792,6 +799,7 @@ public class MainActivity extends Activity {
                 : "encrypted".equals(c.encryption) ? ENC : UNK;
         String encText = "plaintext".equals(c.encryption) ? "NO TLS"
                 : "encrypted".equals(c.encryption) ? "TLS" : "UNKNOWN";
+        badges.addView(badge(c.open ? "open" : "closed", c.open ? ACCENT : MUTED_2));
         badges.addView(badge(encText, encTone));
         badges.addView(badge(c.service, UNK));
         left.addView(badges);

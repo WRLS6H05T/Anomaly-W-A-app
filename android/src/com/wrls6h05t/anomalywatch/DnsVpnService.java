@@ -36,7 +36,7 @@ import java.util.concurrent.Executors;
  * the device online while recording what is still in clear text: the domain in
  * a plaintext DNS lookup. TCP payloads are forwarded untouched.
  */
-public class DnsVpnService extends VpnService {
+public class DnsVpnService extends VpnService implements TcpRelay.Events {
 
     static volatile boolean RUNNING;
 
@@ -204,7 +204,7 @@ public class DnsVpnService extends VpnService {
     private void pump() {
         FileInputStream in = new FileInputStream(tun.getFileDescriptor());
         FileOutputStream out = new FileOutputStream(tun.getFileDescriptor());
-        relay = new TcpRelay(this, out, TUN_DNS);
+        relay = new TcpRelay(this, out, TUN_DNS, this);
         byte[] buffer = new byte[32767];
         while (running) {
             int length;
@@ -412,6 +412,23 @@ public class DnsVpnService extends VpnService {
             // attribution is best effort
         }
         return protocol == 6 ? "unknown app" : "system resolver";
+    }
+
+    /* ----------------------------------------------------------------- flows */
+
+    @Override
+    public String app(byte[] srcIp, int srcPort, byte[] dstIp, int dstPort) {
+        return ownerName(srcIp, srcPort, dstIp, dstPort, 6);
+    }
+
+    @Override
+    public void opened(String key, String ip, int port, String app) {
+        Monitor.get(this).flowOpened(key, ip, port, app);
+    }
+
+    @Override
+    public void closed(String key, long up, long down) {
+        Monitor.get(this).flowClosed(key, up, down);
     }
 
     /** The real resolvers, read from the network underneath the tunnel. */

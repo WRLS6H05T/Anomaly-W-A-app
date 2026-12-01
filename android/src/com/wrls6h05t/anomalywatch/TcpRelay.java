@@ -30,6 +30,15 @@ import java.util.concurrent.TimeUnit;
  */
 final class TcpRelay {
 
+    /** The socket table is closed to apps, so the relay is the flow source. */
+    interface Events {
+        String app(byte[] srcIp, int srcPort, byte[] dstIp, int dstPort);
+
+        void opened(String key, String ip, int port, String app);
+
+        void closed(String key, long up, long down);
+    }
+
     private static final int FIN = 0x01;
     private static final int SYN = 0x02;
     private static final int RST = 0x04;
@@ -46,12 +55,14 @@ final class TcpRelay {
     private final VpnService vpn;
     private final OutputStream tun;
     private final String resolver;
+    private final Events events;
     private final Map<String, Flow> flows = new HashMap<String, Flow>();
 
-    TcpRelay(VpnService vpn, OutputStream tun, String resolver) {
+    TcpRelay(VpnService vpn, OutputStream tun, String resolver, Events events) {
         this.vpn = vpn;
         this.tun = tun;
         this.resolver = resolver;
+        this.events = events;
     }
 
     /* ------------------------------------------------------------ packet in */
@@ -279,6 +290,8 @@ final class TcpRelay {
         volatile boolean closed;
         volatile boolean ready;
         volatile long lastAt = System.currentTimeMillis();
+        volatile long up;
+        volatile long down;
 
         Socket socket;
         Thread dialer;
@@ -315,6 +328,16 @@ final class TcpRelay {
         }
 
         private void dial() {
+            // The app's own socket owns this 5-tuple, so the flow can be named
+            // before anything is sent to the destination.
+            String owner = "";
+            try {
+                owner = events.app(srcIp, srcPort, dstIp, dstPort);
+            } catch (Exception ignored) {
+                // attribution is best effort
+            }
+            events.opened(key, ip(dstIp), dstPort, owner);
+
             Socket s = new Socket();
             OutputStream out = null;
             try {
@@ -344,6 +367,7 @@ final class TcpRelay {
                 try {
                     out.write(chunk);
                     out.flush();
+                    up += chunk.length;
                     lastAt = System.currentTimeMillis();
                 } catch (Exception e) {
                     break;
@@ -371,6 +395,7 @@ final class TcpRelay {
                     byte[] chunk = new byte[n];
                     System.arraycopy(buffer, 0, chunk, 0, n);
                     respond(this, chunk, n, ACK | PSH);
+                    down += n;
                     lastAt = System.currentTimeMillis();
                 }
                 finish();
@@ -427,6 +452,11 @@ final class TcpRelay {
         void close() {
             if (closed) return;
             closed = true;
+            try {
+                events.closed(key, up, down);
+            } catch (Exception ignored) {
+                // the dashboard is not required for the relay to work
+            }
             if (socket != null) {
                 try {
                     socket.close();

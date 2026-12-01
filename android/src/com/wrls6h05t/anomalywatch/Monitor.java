@@ -10,13 +10,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /** Baseline learning, alert rules and persistence. All public methods are synchronized. */
 final class Monitor {
@@ -27,6 +25,12 @@ final class Monitor {
     private static final int MAX_NOTIFIED = 3000;
     /** BLE devices kept in the list; the weakest ones seen longest ago drop off. */
     private static final int MAX_BLE = 160;
+    /** Relayed TCP flows kept in the list, open ones first. */
+    private static final int MAX_FLOWS = 160;
+    /** A fresh capture learns its endpoints quietly for this long. */
+    private static final long FLOW_QUIET_MS = 60_000;
+    /** A closed flow stays in the list this long. */
+    private static final long FLOW_KEEP_MS = 120_000;
     /** Window used for per-app traffic totals; NetworkStats buckets are coarse. */
     private static final long TRAFFIC_WINDOW_MS = 120_000;
     /** After capture starts, domains only build the baseline this long (no flood). */
@@ -64,11 +68,16 @@ final class Monitor {
         int remotePort;
         int uid;
         int risk;
+        long up;
+        long down;
+        long startedAt;
+        long lastAt;
         boolean listener;
         boolean inbound;
         boolean exposed;
         boolean trusted;
         boolean verified;
+        boolean open;
     }
 
     static final class DnsEvent {
@@ -85,11 +94,9 @@ final class Monitor {
         int total;
         int unverified;
         int plaintext;
-        int listeners;
-        int exposed;
+        int open;
         long baselineAt;
         long updatedAt;
-        String scanNote = "";
         int endpoints;
         int processes;
         int networks;
@@ -113,7 +120,6 @@ final class Monitor {
 
     private long baselineAt;
     private long updatedAt;
-    private String scanNote = "";
 
     private final Map<String, Long> endpoints = new HashMap<>();
     private final Map<String, Long> processes = new HashMap<>();
@@ -121,11 +127,11 @@ final class Monitor {
     private final Map<String, Long> trusted = new HashMap<>();
     private final Map<String, Long> muted = new HashMap<>();
     private final Map<String, Long> notified = new HashMap<>();
-    private final Map<Integer, String> uidNames = new HashMap<>();
     private final List<Alert> feed = new ArrayList<>();
     private final List<Alert> fresh = new ArrayList<>();
 
-    private List<Conn> conns = new ArrayList<>();
+    private final Map<String, Conn> flows = new LinkedHashMap<>();
+    private long flowsQuietUntil;
     private NetInfo net;
 
     private final Map<String, Long> appSeen = new HashMap<>();
@@ -151,98 +157,12 @@ final class Monitor {
 
     synchronized void tick() {
         NetInfo info = NetInfo.snapshot(ctx);
-        NetScan.Result scan = NetScan.read();
         long now = System.currentTimeMillis();
         boolean firstPass = baselineAt == 0;
 
-        scanNote = scan.error == null ? "" : scan.error;
-
-        List<Conn> built = new ArrayList<>();
+        pruneFlows(now);
         List<Alert> candidates = new ArrayList<>();
 
-        Set<Integer> listenerPorts = new HashSet<>();
-        for (NetScan.Sock s : scan.socks) {
-            if (s.listener) listenerPorts.add(s.localPort);
-        }
-
-        for (NetScan.Sock s : scan.socks) {
-            boolean remoteLoopback = !s.listener && Ports.isLoopback(s.remoteIp);
-            boolean loopback = !s.listener && (remoteLoopback || Ports.isLoopback(s.localIp));
-            Ports.Info pi = Ports.classify(s.listener ? s.localPort : s.remotePort, s.proto);
-            boolean exposed = s.listener && ("0.0.0.0".equals(s.localIp)
-                    || "::".equals(s.localIp) || "*".equals(s.localIp)
-                    || "0:0:0:0:0:0:0:0".equals(s.localIp));
-            boolean inbound = !s.listener && listenerPorts.contains(s.localPort) && !remoteLoopback;
-            String ip = s.listener ? s.localIp : s.remoteIp;
-            String process = nameForUid(s.uid);
-            boolean isTrusted = ip != null && trusted.containsKey(ip);
-            boolean internal = s.listener || loopback;
-            boolean verified = internal || isTrusted || (ip != null && endpoints.containsKey(ip));
-
-            int risk = 0;
-            if ("plaintext".equals(pi.mode)) {
-                if (s.listener) risk = exposed ? 45 + pi.rank * 10 : 0;
-                else if (!remoteLoopback) risk = 50 + pi.rank * 10;
-            }
-            if (!verified && !internal) risk += 30;
-            if (isTrusted) risk -= 15;
-            risk = Math.max(0, Math.min(100, risk));
-
-            Conn c = new Conn();
-            c.id = s.id();
-            c.proto = s.proto;
-            c.state = s.state;
-            c.process = process;
-            c.localIp = s.localIp;
-            c.remoteIp = s.remoteIp;
-            c.localPort = s.localPort;
-            c.remotePort = s.remotePort;
-            c.uid = s.uid;
-            c.listener = s.listener;
-            c.inbound = inbound;
-            c.exposed = exposed;
-            c.trusted = isTrusted;
-            c.verified = verified;
-            c.service = pi.service;
-            c.encryption = pi.mode;
-            c.severity = pi.severity == null ? "" : pi.severity;
-            c.why = pi.why;
-            c.risk = risk;
-            built.add(c);
-
-            if ("plaintext".equals(pi.mode) && pi.severity != null) {
-                if (s.listener) {
-                    if (exposed && ("high".equals(pi.severity) || "critical".equals(pi.severity))) {
-                        candidates.add(alert("exposure:" + s.localIp + ":" + s.localPort + ":" + process,
-                                "exposed-service", pi.severity,
-                                "Unencrypted " + pi.service + " listening on all interfaces",
-                                process + " is listening on " + s.localIp + ":" + s.localPort
-                                        + " without encryption. " + pi.why, ""));
-                    }
-                } else if (!remoteLoopback) {
-                    candidates.add(alert("plaintext:" + ip + ":" + s.remotePort + ":" + pi.service,
-                            "unencrypted-traffic", pi.severity,
-                            "Unencrypted " + pi.service + " traffic",
-                            process + " → " + ip + ":" + s.remotePort + ". " + pi.why, ip));
-                }
-            }
-
-            if (!internal && !isTrusted) {
-                if (ip != null && !endpoints.containsKey(ip)) {
-                    candidates.add(alert("endpoint:" + ip, "unverified-endpoint",
-                            Ports.isPrivateIp(ip) ? "low" : "medium",
-                            "Unverified remote endpoint contacted",
-                            process + " opened " + s.proto.toUpperCase() + " " + ip + ":" + s.remotePort
-                                    + " (" + pi.service + ") — never seen in the baseline.", ip));
-                }
-                if (!processes.containsKey(process)) {
-                    candidates.add(alert("process:" + process, "unverified-process", "medium",
-                            "Unverified process using the network",
-                            process + " (uid " + s.uid + ") is talking to " + ip + ":" + s.remotePort
-                                    + " and is not part of the baseline.", ip));
-                }
-            }
-        }
 
         if (info != null && info.fingerprint != null && !info.fingerprint.isEmpty()) {
             if (!firstPass && !networks.containsKey(info.fingerprint)) {
@@ -275,11 +195,6 @@ final class Monitor {
         }
 
         if (firstPass) {
-            for (Conn c : built) {
-                if (c.listener) continue;
-                if (isRemote(c.remoteIp)) endpoints.put(c.remoteIp, now);
-                processes.put(c.process, now);
-            }
             if (info != null && info.fingerprint != null && !info.fingerprint.isEmpty()) {
                 networks.put(info.fingerprint, now);
             }
@@ -297,11 +212,6 @@ final class Monitor {
             }
         }
 
-        for (Conn c : built) {
-            if (c.listener) continue;
-            if (isRemote(c.remoteIp) && !endpoints.containsKey(c.remoteIp)) endpoints.put(c.remoteIp, now);
-            if (!processes.containsKey(c.process)) processes.put(c.process, now);
-        }
         if (info != null && info.fingerprint != null && !info.fingerprint.isEmpty()
                 && !networks.containsKey(info.fingerprint)) {
             networks.put(info.fingerprint, now);
@@ -313,7 +223,6 @@ final class Monitor {
         while (feed.size() > MAX_FEED) feed.remove(feed.size() - 1);
         if (notified.size() > MAX_NOTIFIED) notified.clear();
 
-        conns = built;
         apps = sampled;
         net = info;
         updatedAt = now;
@@ -347,37 +256,23 @@ final class Monitor {
         return a;
     }
 
-    private String nameForUid(int uid) {
-        String cached = uidNames.get(uid);
-        if (cached != null) return cached;
-        String name;
-        if (uid == 0) {
-            name = "root";
-        } else if (uid == 1000) {
-            name = "android (system)";
-        } else {
-            try {
-                String[] pkgs = ctx.getPackageManager().getPackagesForUid(uid);
-                name = (pkgs != null && pkgs.length > 0) ? pkgs[0] : "uid " + uid;
-            } catch (Exception e) {
-                name = "uid " + uid;
-            }
-        }
-        if (uidNames.size() > 500) uidNames.clear();
-        uidNames.put(uid, name);
-        return name;
-    }
-
     /* ------------------------------------------------------------------- view */
 
     synchronized Snapshot snapshot() {
         Snapshot s = new Snapshot();
         s.alerts = new ArrayList<>(feed);
-        s.conns = new ArrayList<>(conns);
+        List<Conn> live = new ArrayList<>(flows.values());
+        Collections.sort(live, new Comparator<Conn>() {
+            @Override
+            public int compare(Conn a, Conn b) {
+                if (a.open != b.open) return a.open ? -1 : 1;
+                return Long.compare(b.lastAt, a.lastAt);
+            }
+        });
+        s.conns = live;
         s.net = net;
         s.baselineAt = baselineAt;
         s.updatedAt = updatedAt;
-        s.scanNote = scanNote;
         s.endpoints = endpoints.size();
         s.processes = processes.size();
         s.networks = networks.size();
@@ -406,12 +301,9 @@ final class Monitor {
         s.appsKnown = appSeen.size();
         for (Conn c : s.conns) {
             s.total++;
-            if (!c.verified && !c.listener) s.unverified++;
+            if (!c.verified) s.unverified++;
             if ("plaintext".equals(c.encryption)) s.plaintext++;
-            if (c.listener) {
-                s.listeners++;
-                if (c.exposed) s.exposed++;
-            }
+            if (c.open) s.open++;
         }
         return s;
     }
@@ -485,6 +377,117 @@ final class Monitor {
                         + "); this domain is not in the baseline.", "");
         feed.add(0, a);
         fresh.add(a);
+    }
+
+    /* ------------------------------------------------------------------ flows */
+
+    /**
+     * Called by the relay when a TCP flow starts. SELinux keeps the kernel
+     * socket table away from apps, so the tunnel is where a connection can be
+     * seen at all.
+     */
+    synchronized void flowOpened(String key, String ip, int port, String app) {
+        if (key == null || ip == null || ip.isEmpty()) return;
+        long now = System.currentTimeMillis();
+
+        Conn c = new Conn();
+        c.id = key;
+        c.proto = "tcp";
+        c.state = "open";
+        c.process = app == null || app.isEmpty() ? "unknown app" : app;
+        c.remoteIp = ip;
+        c.remotePort = port;
+        Ports.Info pi = Ports.classify(port, "tcp");
+        c.service = pi.service;
+        c.encryption = pi.mode;
+        c.severity = pi.severity == null ? "" : pi.severity;
+        c.why = pi.why;
+        c.open = true;
+        c.startedAt = now;
+        c.lastAt = now;
+        c.trusted = trusted.containsKey(ip);
+        c.verified = c.trusted || Ports.isLoopback(ip) || endpoints.containsKey(ip);
+
+        int risk = 0;
+        if ("plaintext".equals(pi.mode)) risk = 50 + pi.rank * 10;
+        if (!c.verified) risk += 30;
+        if (c.trusted) risk -= 15;
+        c.risk = Math.max(0, Math.min(100, risk));
+
+        flows.put(key, c);
+        trimFlows();
+
+        boolean quiet = now < flowsQuietUntil;
+        if (!endpoints.containsKey(ip)) endpoints.put(ip, now);
+        if (!processes.containsKey(c.process)) processes.put(c.process, now);
+        if (c.verified || quiet) return;
+
+        if ("plaintext".equals(pi.mode) && pi.severity != null) {
+            String plainKey = "plaintext:" + ip + ":" + port + ":" + pi.service;
+            if (!muted.containsKey(plainKey) && !notified.containsKey(plainKey)) {
+                notified.put(plainKey, now);
+                Alert a = alert(plainKey, "unencrypted-traffic", pi.severity,
+                        "Unencrypted " + pi.service + " traffic",
+                        c.process + " → " + ip + ":" + port + ". " + pi.why, ip);
+                feed.add(0, a);
+                fresh.add(a);
+            }
+        }
+
+        String key2 = "endpoint:" + ip;
+        if (muted.containsKey(key2) || notified.containsKey(key2)) return;
+        notified.put(key2, now);
+        Alert a = alert(key2, "unverified-endpoint", Ports.isPrivateIp(ip) ? "low" : "medium",
+                "Unverified remote endpoint contacted",
+                c.process + " opened TCP " + ip + ":" + port + " (" + pi.service
+                        + ") — never seen in the baseline.", ip);
+        feed.add(0, a);
+        fresh.add(a);
+    }
+
+    /** The flow ended; its bytes stay on the row so the entry still means something. */
+    synchronized void flowClosed(String key, long up, long down) {
+        Conn c = flows.get(key);
+        if (c == null) return;
+        c.open = false;
+        c.state = "closed";
+        c.up = up;
+        c.down = down;
+        c.lastAt = System.currentTimeMillis();
+    }
+
+    private void pruneFlows(long now) {
+        if (flows.isEmpty()) return;
+        Iterator<Map.Entry<String, Conn>> it = flows.entrySet().iterator();
+        while (it.hasNext()) {
+            Conn c = it.next().getValue();
+            if (!c.open && now - c.lastAt > FLOW_KEEP_MS) it.remove();
+        }
+    }
+
+    private void trimFlows() {
+        while (flows.size() > MAX_FLOWS) {
+            String oldest = null;
+            long when = Long.MAX_VALUE;
+            for (Map.Entry<String, Conn> entry : flows.entrySet()) {
+                if (entry.getValue().open) continue;
+                if (entry.getValue().lastAt < when) {
+                    when = entry.getValue().lastAt;
+                    oldest = entry.getKey();
+                }
+            }
+            if (oldest == null) {
+                // Everything is still open: drop whichever started first.
+                for (Map.Entry<String, Conn> entry : flows.entrySet()) {
+                    if (entry.getValue().startedAt < when) {
+                        when = entry.getValue().startedAt;
+                        oldest = entry.getKey();
+                    }
+                }
+            }
+            if (oldest == null) return;
+            flows.remove(oldest);
+        }
     }
 
     /** Called for every BLE advertisement; a device is reported once, on first sight. */
@@ -617,12 +620,16 @@ final class Monitor {
                 && !app.startsWith("uid ") && !"system resolver".equals(app);
     }
 
-    /** DNS events are session-only, so starting capture only needs to reset them. */
+    /** DNS events and flows are session-only, so starting capture resets them. */
     synchronized void captureStarted() {
         domains.clear();
         dns.clear();
         plaintextDns = 0;
         dnsQuietUntil = System.currentTimeMillis() + DNS_QUIET_MS;
+        // Every app reconnects once the tunnel is up, so those endpoints are
+        // learned quietly instead of arriving as a burst of alerts.
+        flows.clear();
+        flowsQuietUntil = System.currentTimeMillis() + FLOW_QUIET_MS;
     }
 
     synchronized void clearFeed() {
@@ -632,8 +639,7 @@ final class Monitor {
 
     synchronized void baselineNow() {
         long now = System.currentTimeMillis();
-        for (Conn c : conns) {
-            if (c.listener) continue;
+        for (Conn c : flows.values()) {
             if (isRemote(c.remoteIp)) endpoints.put(c.remoteIp, now);
             processes.put(c.process, now);
         }
