@@ -593,11 +593,22 @@ public class MainActivity extends Activity {
             } else {
                 rows.add(hintCard(bleHeadline(s.bleState), bleDetail(s), bleAction(s.bleState)));
             }
-            if (!s.ble.isEmpty()) {
-                rows.add(sectionLabel("BLE DEVICES · " + s.ble.size() + " · "
+            List<BleScan.Device> drones = new ArrayList<>();
+            List<BleScan.Device> others = new ArrayList<>();
+            for (BleScan.Device d : s.ble) {
+                if (d.drone != null) drones.add(d);
+                else others.add(d);
+            }
+            if (!drones.isEmpty()) {
+                rows.add(sectionLabel("DRONE REMOTE ID · " + drones.size()));
+                for (BleScan.Device d : drones) rows.add(bleRow(d));
+            }
+            if (!others.isEmpty()) {
+                rows.add(sectionLabel("BLE DEVICES · " + others.size() + " · "
                         + s.bleRisky + " AT RISK · TAP FOR REPORT"));
-                for (BleScan.Device d : s.ble) rows.add(bleRow(d));
-            } else if ("scanning".equals(s.bleState)) {
+                for (BleScan.Device d : others) rows.add(bleRow(d));
+            }
+            if (s.ble.isEmpty() && "scanning".equals(s.bleState)) {
                 rows.add(emptyCard("Scanning for BLE devices",
                         "Advertisements are read as they arrive; nearby devices appear within a few seconds."));
             }
@@ -835,14 +846,28 @@ public class MainActivity extends Activity {
         left.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView name = text(d.name.isEmpty() ? "(unnamed)" : d.name, 11.5f, 0xFFDBE7F5, false);
+        String title = d.name;
+        if (title.isEmpty()) {
+            title = d.drone != null ? d.drone.label(d.address) : "(unnamed)";
+        }
+        TextView name = text(title, 11.5f, 0xFFDBE7F5, false);
         name.setTypeface(Typeface.MONOSPACE);
         name.setMaxLines(1);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         left.addView(name);
 
-        TextView sub = text(d.address + "  ·  " + d.rssi + " dBm  ·  " + d.addressType,
-                9f, MUTED_2, false);
+        String meta = d.address + "  ·  " + d.rssi + " dBm  ·  " + d.addressType;
+        if (d.drone != null) {
+            StringBuilder rid = new StringBuilder("REMOTE ID");
+            if (!d.drone.uaType.isEmpty()) rid.append(" · ").append(d.drone.uaType);
+            if (d.drone.hasHeight) {
+                rid.append(" · ").append(Math.round(d.drone.height)).append(" m up");
+            } else if (d.drone.hasAltitude) {
+                rid.append(" · ").append(Math.round(d.drone.altitude)).append(" m");
+            }
+            meta = rid + "  ·  " + d.rssi + " dBm";
+        }
+        TextView sub = text(meta, 9f, MUTED_2, false);
         sub.setTypeface(Typeface.MONOSPACE);
         sub.setPadding(0, dp(3), 0, 0);
         sub.setMaxLines(1);
@@ -852,6 +877,7 @@ public class MainActivity extends Activity {
         LinearLayout badges = new LinearLayout(this);
         badges.setOrientation(LinearLayout.HORIZONTAL);
         badges.setPadding(0, dp(5), 0, 0);
+        if (d.drone != null) badges.addView(badge("remote id", ENC));
         if (d.findings.isEmpty()) {
             badges.addView(badge("no findings", ENC));
         } else {
@@ -937,7 +963,10 @@ public class MainActivity extends Activity {
     /** Everything the report knows, as one readable block. */
     private String bleReportText(BleScan.Device d) {
         StringBuilder b = new StringBuilder();
-        b.append(d.name.isEmpty() ? "(unnamed device)" : d.name).append('\n');
+        String title = d.name.isEmpty()
+                ? (d.drone != null ? d.drone.label(d.address) : "(unnamed device)")
+                : d.name;
+        b.append(title).append('\n');
         b.append(d.address).append("  ·  ").append(d.addressType).append('\n');
         b.append(d.rssi).append(" dBm  ·  ").append(d.connectable ? "connectable" : "not connectable");
         if (d.txPower > -128) b.append("  ·  tx ").append(d.txPower).append(" dBm");
@@ -947,6 +976,18 @@ public class MainActivity extends Activity {
         b.append("risk ").append(d.risk).append("/100  ·  ").append(d.tier).append("\n\n");
         if (!d.uuids.isEmpty()) b.append("services: ").append(join(d.uuids)).append('\n');
         if (!d.payload.isEmpty()) b.append("payload: ").append(join(d.payload)).append('\n');
+
+        if (d.drone != null) {
+            b.append("\nREMOTE ID · ASTM F3411\n");
+            for (String line : d.drone.lines()) {
+                String[] parts = line.split("\\|", 2);
+                b.append(parts[0]).append(": ").append(parts.length > 1 ? parts[1] : "")
+                        .append('\n');
+            }
+            b.append("Remote ID is unauthenticated: the identity can be spoofed, and a drone"
+                    + " that switches it off or broadcasts over Wi-Fi Beacon/NAN is invisible"
+                    + " to a Bluetooth scan.\n");
+        }
 
         b.append("\nFINDINGS\n");
         for (BleRisk.Finding f : d.findings) {

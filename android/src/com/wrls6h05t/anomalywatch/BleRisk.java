@@ -40,6 +40,7 @@ final class BleRisk {
 
     static void assess(BleScan.Device d) {
         List<Finding> out = new ArrayList<Finding>();
+        remoteId(d, out);
         serialBridge(d, out);
         inputDevice(d, out);
         tracker(d, out);
@@ -84,6 +85,20 @@ final class BleRisk {
     }
 
     /* ---------------------------------------------------------------- rules */
+
+    /**
+     * Remote ID is a disclosure, not a weakness of the link, so it lands at the
+     * top of the report without adding to the score.
+     */
+    private static void remoteId(BleScan.Device d, List<Finding> out) {
+        if (d.drone == null) return;
+        out.add(new Finding("info", "Drone Remote ID broadcast",
+                "The device is transmitting ASTM F3411 Remote ID: " + d.drone.describe()
+                        + ". The broadcast is unauthenticated, so it can be cloned or spoofed, and a"
+                        + " drone that switches it off (or uses Wi-Fi Beacon/NAN) never appears here.",
+                "Treat the identity as a claim, not proof. Note the time and place if you report it.",
+                0));
+    }
 
     private static void serialBridge(BleScan.Device d, List<Finding> out) {
         if (!has(d, "6e400001-b5a3-f393-e0a9-e50e24dcca9e", "ffe0", "ffe1", "fff0", "ffe5", "ff00")) {

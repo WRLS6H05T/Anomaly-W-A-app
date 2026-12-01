@@ -43,6 +43,8 @@ final class BleScan {
         int companyType = -1;
         List<String> uuids = new ArrayList<String>();
         List<String> payload = new ArrayList<String>();
+        /** Set when the advertisement carries drone Remote ID over BLE. */
+        RemoteId.Drone drone;
         long firstAt;
         long lastAt;
         int seen;
@@ -63,6 +65,7 @@ final class BleScan {
             d.companyType = companyType;
             d.uuids = new ArrayList<String>(uuids);
             d.payload = new ArrayList<String>(payload);
+            d.drone = drone == null ? null : drone.copy();
             d.firstAt = firstAt;
             d.lastAt = lastAt;
             d.seen = seen;
@@ -128,10 +131,15 @@ final class BleScan {
                 monitor.setBleState("failed", "The Bluetooth stack refused the scan (error " + errorCode + ").");
             }
         };
+        // Remote ID uses legacy advertising for Bluetooth 4 transmitters and
+        // extended advertising on the LE Coded PHY for long range, so the scan
+        // asks for both instead of legacy packets only.
         ScanSettings settings = new ScanSettings.Builder()
                 .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
                 .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
                 .setReportDelay(0)
+                .setLegacy(false)
+                .setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
                 .build();
         try {
             scanner.startScan(null, settings, callback);
@@ -210,9 +218,18 @@ final class BleScan {
             Map<ParcelUuid, byte[]> services = record.getServiceData();
             if (services != null) {
                 for (Map.Entry<ParcelUuid, byte[]> entry : services.entrySet()) {
+                    String uuid = shortUuid(entry.getKey().toString());
                     byte[] data = entry.getValue();
-                    d.payload.add("service " + shortUuid(entry.getKey().toString()) + " · "
+                    d.payload.add("service " + uuid + " · "
                             + (data == null ? 0 : data.length) + " B · " + hex(data, 8));
+                    // 0xFFFA is the Bluetooth SIG service UUID for UAS Remote ID.
+                    if ("fffa".equals(uuid) && data != null) {
+                        RemoteId.Drone drone = RemoteId.parse(data);
+                        if (drone != null) {
+                            if (d.drone == null) d.drone = drone;
+                            else RemoteId.merge(d.drone, drone);
+                        }
+                    }
                 }
             }
         }

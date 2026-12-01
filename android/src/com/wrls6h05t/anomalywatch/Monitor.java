@@ -501,12 +501,30 @@ final class Monitor {
             seen.seen++;
             if (seen.name.isEmpty()) seen.name = device.name;
             seen.connectable = device.connectable;
+            // Remote ID rotates through its message types, so each advertisement
+            // fills in another part of the drone (id, position, operator).
+            if (device.drone != null) {
+                if (seen.drone == null) {
+                    device.drone.firstAt = now;
+                    device.drone.lastAt = now;
+                    seen.drone = device.drone;
+                    BleRisk.assess(seen);
+                } else {
+                    RemoteId.merge(seen.drone, device.drone);
+                    seen.drone.lastAt = now;
+                }
+                alertDrone(seen, now);
+            }
             return;
         }
 
         device.firstAt = now;
         device.lastAt = now;
         device.seen = 1;
+        if (device.drone != null) {
+            device.drone.firstAt = now;
+            device.drone.lastAt = now;
+        }
         BleRisk.assess(device);
         ble.put(device.address, device);
         trimBle();
@@ -515,6 +533,38 @@ final class Monitor {
         bleKnown.put(device.address, now);
         if (known) return;
 
+        if (device.drone != null) {
+            alertDrone(device, now);
+            return;
+        }
+        alertBle(device, now);
+    }
+
+    /** A drone that announces itself over Remote ID outranks the generic BLE alert. */
+    private void alertDrone(BleScan.Device device, long now) {
+        RemoteId.Drone drone = device.drone;
+        if (drone == null) return;
+        String key = "drone:" + device.address;
+        String title = "Drone Remote ID: " + drone.label(device.address);
+        String detail = drone.describe() + " · " + device.rssi + " dBm. Remote ID is"
+                + " unauthenticated, so the identity can be spoofed, and a drone that"
+                + " switches it off is invisible to a Bluetooth scan.";
+        // Later messages name the drone, so keep the alert text current.
+        for (Alert existing : feed) {
+            if (key.equals(existing.id)) {
+                existing.title = title;
+                existing.detail = detail;
+                return;
+            }
+        }
+        if (muted.containsKey(key) || notified.containsKey(key)) return;
+        notified.put(key, now);
+        Alert a = alert(key, "drone-remote-id", "medium", title, detail, "");
+        feed.add(0, a);
+        fresh.add(a);
+    }
+
+    private void alertBle(BleScan.Device device, long now) {
         String key = "ble:" + device.address;
         if (muted.containsKey(key) || notified.containsKey(key)) return;
         notified.put(key, now);
