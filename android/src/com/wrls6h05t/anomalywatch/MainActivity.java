@@ -240,9 +240,11 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 if (WatchService.RUNNING) {
                     stopService(new Intent(MainActivity.this, WatchService.class));
-                    stopService(new Intent(MainActivity.this, DnsVpnService.class));
+                    // A foreground capture only ends when the service stops itself.
+                    stopDnsCapture();
                 } else {
                     startWatch();
+                    startDnsCapture();
                 }
                 refresh();
             }
