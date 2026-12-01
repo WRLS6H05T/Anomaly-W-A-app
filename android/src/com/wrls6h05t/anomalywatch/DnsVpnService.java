@@ -31,13 +31,12 @@ import java.util.concurrent.Executors;
  * The kernel socket table is closed to apps, so the only way to observe real
  * traffic is to sit in its path.
  *
- * The tunnel takes the whole IPv4 table, so DNS queries, TLS handshakes and
- * plain HTTP all arrive here as packets. Every query and flow is relayed back
- * out over a protected socket, which keeps the device online while recording
- * what is still in clear text: the domain in a lookup, the server name in a TLS
- * ClientHello, and the host and request line of an HTTP request.
+ * The tunnel takes the whole IPv4 table, so DNS queries arrive here as packets.
+ * Every query and flow is relayed back out over a protected socket, which keeps
+ * the device online while recording what is still in clear text: the domain in
+ * a plaintext DNS lookup. TCP payloads are forwarded untouched.
  */
-public class DnsVpnService extends VpnService implements TcpRelay.Events {
+public class DnsVpnService extends VpnService {
 
     static volatile boolean RUNNING;
 
@@ -205,7 +204,7 @@ public class DnsVpnService extends VpnService implements TcpRelay.Events {
     private void pump() {
         FileInputStream in = new FileInputStream(tun.getFileDescriptor());
         FileOutputStream out = new FileOutputStream(tun.getFileDescriptor());
-        relay = new TcpRelay(this, out, this, TUN_DNS);
+        relay = new TcpRelay(this, out, TUN_DNS);
         byte[] buffer = new byte[32767];
         while (running) {
             int length;
@@ -413,26 +412,6 @@ public class DnsVpnService extends VpnService implements TcpRelay.Events {
             // attribution is best effort
         }
         return protocol == 6 ? "unknown app" : "system resolver";
-    }
-
-    /* ----------------------------------------------------------------- events */
-
-    @Override
-    public void tls(String ip, String sni, String app) {
-        Log.d("anomalywatch", "tls " + (sni == null || sni.isEmpty() ? "(no sni)" : sni)
-                + " via " + ip + " from " + app);
-        Monitor.get(this).recordTls(ip, sni, app);
-    }
-
-    @Override
-    public void http(String ip, String host, String request, String app) {
-        Log.d("anomalywatch", "http " + host + " via " + ip + " from " + app);
-        Monitor.get(this).recordHttp(ip, host, request, app);
-    }
-
-    @Override
-    public String app(byte[] srcIp, int srcPort, byte[] dstIp, int dstPort) {
-        return ownerName(srcIp, srcPort, dstIp, dstPort, 6);
     }
 
     /** The real resolvers, read from the network underneath the tunnel. */

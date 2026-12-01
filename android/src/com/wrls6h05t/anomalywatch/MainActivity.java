@@ -32,6 +32,7 @@ public class MainActivity extends Activity {
 
     /* palette — same tokens as public/styles.css */
     private static final int REQ_VPN = 77;
+    private static final int REQ_BLE = 78;
 
     private static final int BG = 0xFF05080D;
     private static final int PANEL_TOP = 0xFF0D141D;
@@ -67,7 +68,8 @@ public class MainActivity extends Activity {
     private TextView watchBtn;
     private final TextView[] statValues = new TextView[5];
     private final TextView[] statSubs = new TextView[5];
-    private final TextView[] tabs = new TextView[3];
+    private final TextView[] tabs = new TextView[4];
+    private BleScan ble;
     private int tab;
     private long lastStamp = -1;
 
@@ -83,6 +85,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         monitor = Monitor.get(this);
+        ble = new BleScan(this);
         if (Build.VERSION.SDK_INT >= 21) getWindow().setStatusBarColor(BG);
         buildUi();
         startWatch();
@@ -100,6 +103,16 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         maybeResumeCapture();
+        // Advertisements are only read while the dashboard is on screen; the
+        // scan stops in onPause so it does not keep the radio busy. Without the
+        // scan permission BleScan reports that state instead of starting.
+        if (ble != null) ble.start();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (ble != null) ble.stop();
     }
 
     /** Re-arms the capture on launch once the tunnel has been approved; Stop opts out. */
@@ -183,7 +196,7 @@ public class MainActivity extends Activity {
 
         TextView name = text("NETWATCH", 13.5f, TEXT, true);
         name.setLetterSpacing(0.26f);
-        TextView tagline = text("Network activity & encryption monitor", 10f, MUTED, false);
+        TextView tagline = text("Network & Bluetooth activity monitor", 10f, MUTED, false);
         tagline.setPadding(0, dp(2), 0, 0);
         brand.addView(name);
         brand.addView(tagline);
@@ -262,8 +275,8 @@ public class MainActivity extends Activity {
         lp.topMargin = dp(10);
         row.setLayoutParams(lp);
         row.addView(statCard(0, "ACTIVE APPS", NEUTRAL));
-        row.addView(statCard(1, "TLS", ENC));
-        row.addView(statCard(2, "PLAINTEXT", PLAIN));
+        row.addView(statCard(1, "BLE DEVICES", ACCENT));
+        row.addView(statCard(2, "BLE AT RISK", PLAIN));
         row.addView(statCard(3, "UNVERIFIED", WARN));
         row.addView(statCard(4, "OPEN ALERTS", ACCENT));
         return row;
@@ -359,7 +372,7 @@ public class MainActivity extends Activity {
         barLp.bottomMargin = dp(4);
         bar.setLayoutParams(barLp);
 
-        String[] labels = {"Alerts", "Traffic", "Network"};
+        String[] labels = {"Alerts", "Traffic", "Network", "BLE"};
         for (int i = 0; i < labels.length; i++) {
             final int index = i;
             TextView tabView = text(labels[i], 10.5f, MUTED, false);
@@ -391,10 +404,10 @@ public class MainActivity extends Activity {
         LinearLayout legend = new LinearLayout(this);
         legend.setOrientation(LinearLayout.HORIZONTAL);
         legend.setGravity(Gravity.CENTER_VERTICAL);
-        legend.addView(legendItem("encrypted", ENC));
-        legend.addView(legendItem("unencrypted", PLAIN));
-        legend.addView(legendItem("unknown", UNK));
-        legend.addView(legendItem("unverified", WARN));
+        legend.addView(legendItem("low", ACCENT));
+        legend.addView(legendItem("medium", WARN));
+        legend.addView(legendItem("high", PLAIN));
+        legend.addView(legendItem("critical", CRIT));
         foot.addView(legend);
 
         footNote = text("", 9f, MUTED_2, false);
@@ -442,46 +455,24 @@ public class MainActivity extends Activity {
     private void refresh() {
         Monitor.Snapshot s = monitor.snapshot();
 
-        int encrypted = 0;
-        int unknown = 0;
-        for (Monitor.Conn c : s.conns) {
-            if ("encrypted".equals(c.encryption)) encrypted++;
-            else if ("unknown".equals(c.encryption)) unknown++;
-        }
         int newApps = 0;
         for (Traffic.AppUse a : s.apps) if (!a.known) newApps++;
         int critical = 0;
         for (Monitor.Alert a : s.alerts) if ("critical".equals(a.severity)) critical++;
 
-        // Android denies /proc/net/tcp to apps (SELinux), so the socket counters are
-        // unknowable rather than zero. Say so instead of reporting a false 0.
-        boolean socketsBlocked = s.scanNote != null && !s.scanNote.isEmpty();
-        String none = "—";
-
-        statValues[0].setText(s.usageGranted ? String.valueOf(s.apps.size()) : none);
+        statValues[0].setText(s.usageGranted ? String.valueOf(s.apps.size()) : "—");
         statSubs[0].setText(s.usageGranted ? newApps + " new" : "needs access");
         statValues[0].setTextColor(s.usageGranted ? NEUTRAL : MUTED_2);
 
-        if (s.dnsRunning) {
-            // The relay reads each TLS handshake, so these are real sessions now.
-            statValues[1].setText(String.valueOf(s.tlsCount));
-            statSubs[1].setText(s.tlsHosts + " hosts");
-            statValues[1].setTextColor(ENC);
-        } else {
-            statValues[1].setText(socketsBlocked ? none : String.valueOf(encrypted));
-            statSubs[1].setText(socketsBlocked ? "blocked by OS" : s.total + " sockets");
-            statValues[1].setTextColor(socketsBlocked ? MUTED_2 : ENC);
-        }
+        boolean scanning = "scanning".equals(s.bleState);
+        statValues[1].setText(String.valueOf(s.ble.size()));
+        statSubs[1].setText(scanning ? "live scan" : s.bleState);
+        statValues[1].setTextColor(scanning ? ACCENT : MUTED_2);
 
-        if (s.dnsRunning) {
-            statValues[2].setText(String.valueOf(s.plaintextDns));
-            statSubs[2].setText(s.plaintextHttp + " plain HTTP");
-            statValues[2].setTextColor(PLAIN);
-        } else {
-            statValues[2].setText(socketsBlocked ? none : String.valueOf(s.plaintext));
-            statSubs[2].setText(socketsBlocked ? "blocked by OS" : unknown + " unknown");
-            statValues[2].setTextColor(socketsBlocked ? MUTED_2 : PLAIN);
-        }
+        statValues[2].setText(String.valueOf(s.bleRisky));
+        statSubs[2].setText("risk 50+");
+        statValues[2].setTextColor(s.bleRisky > 0 ? PLAIN : MUTED_2);
+
         statValues[3].setText(String.valueOf(s.unverified));
         statSubs[3].setText(s.trustedCount + " trusted");
         statValues[4].setText(String.valueOf(s.alerts.size()));
@@ -505,10 +496,14 @@ public class MainActivity extends Activity {
             panelTitle.setText("TRAFFIC");
             panelHint.setText("last 2 min");
             panelCount.setText(String.valueOf(s.apps.size()));
-        } else {
+        } else if (tab == 2) {
             panelTitle.setText("NETWORK");
             panelHint.setText("fingerprint");
             panelCount.setText(String.valueOf(s.networks));
+        } else {
+            panelTitle.setText("BLUETOOTH");
+            panelHint.setText("tap for report");
+            panelCount.setText(String.valueOf(s.ble.size()));
         }
 
         if (!s.usageGranted && s.trafficNote != null && !s.trafficNote.isEmpty()) {
@@ -522,7 +517,7 @@ public class MainActivity extends Activity {
             footNote.setTextColor(MUTED_2);
         }
 
-        long stamp = s.updatedAt * 31 + s.alerts.size() * 7 + tab;
+        long stamp = s.updatedAt * 31 + s.alerts.size() * 7 + s.ble.size() * 13 + s.bleRisky + tab;
         if (stamp != lastStamp) {
             lastStamp = stamp;
             rebuildRows();
@@ -540,14 +535,14 @@ public class MainActivity extends Activity {
             for (Monitor.Alert a : s.alerts) rows.add(alertCard(a));
             if (rows.isEmpty()) {
                 rows.add(emptyCard("No alerts",
-                        "Nothing unverified or unencrypted is in play."));
+                        "Nothing unverified is in play."));
             }
         } else if (tab == 1) {
             if (s.dnsRunning) {
                 rows.add(captureControl());
             } else {
-                rows.add(hintCard("Capture TLS and plaintext",
-                        "The socket table is closed to apps, so tap to relay traffic through a local tunnel: it records DNS lookups, TLS server names and plain HTTP, all of which are in clear text on the wire.", 2));
+                rows.add(hintCard("Capture plaintext DNS",
+                        "The socket table is closed to apps, so tap to relay traffic through a local tunnel: it records the domain of every plaintext DNS lookup, which travels in clear text to your resolver.", 2));
             }
             if (!s.usageGranted) rows.add(hintCard("Per-app traffic is hidden",
                     "Android only reports other apps' traffic after you grant Usage access. Tap this row, then enable Anomaly Watch."));
@@ -572,25 +567,11 @@ public class MainActivity extends Activity {
                     }
                 }
             }
-            if (s.dnsRunning) {
-                rows.add(sectionLabel("TLS · " + s.tlsCount + " · " + s.tlsHosts + " HOSTS"));
-                for (Monitor.TlsEvent e : s.tls) rows.add(flowRow(e, ENC));
-                if (s.tls.isEmpty()) {
-                    rows.add(emptyCard("No TLS sessions yet",
-                            "A TLS handshake is named from its ClientHello, which travels in clear text."));
-                }
-                rows.add(sectionLabel("PLAINTEXT HTTP · " + s.plaintextHttp));
-                for (Monitor.TlsEvent e : s.http) rows.add(flowRow(e, PLAIN));
-                if (s.http.isEmpty()) {
-                    rows.add(emptyCard("No plain HTTP yet",
-                            "Nothing has sent an HTTP request in clear text since capture started."));
-                }
-            }
             if (!s.conns.isEmpty()) {
                 rows.add(sectionLabel("RAW SOCKETS · " + s.conns.size()));
                 for (Monitor.Conn c : s.conns) rows.add(socketRow(c));
             }
-        } else {
+        } else if (tab == 2) {
             if (s.net != null) {
                 rows.add(sectionLabel("CURRENT NETWORK"));
                 for (String line : s.net.lines()) {
@@ -606,6 +587,20 @@ public class MainActivity extends Activity {
             rows.add(kvRow("networks", String.valueOf(s.networks)));
             rows.add(kvRow("trusted endpoints", String.valueOf(s.trustedCount)));
             rows.add(kvRow("last scan", ago(s.updatedAt)));
+        } else {
+            if ("scanning".equals(s.bleState)) {
+                rows.add(bleScanRow(s.ble.size()));
+            } else {
+                rows.add(hintCard(bleHeadline(s.bleState), bleDetail(s), bleAction(s.bleState)));
+            }
+            if (!s.ble.isEmpty()) {
+                rows.add(sectionLabel("BLE DEVICES · " + s.ble.size() + " · "
+                        + s.bleRisky + " AT RISK · TAP FOR REPORT"));
+                for (BleScan.Device d : s.ble) rows.add(bleRow(d));
+            } else if ("scanning".equals(s.bleState)) {
+                rows.add(emptyCard("Scanning for BLE devices",
+                        "Advertisements are read as they arrive; nearby devices appear within a few seconds."));
+            }
         }
 
         adapter.set(rows);
@@ -829,8 +824,10 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    /** A host read off the wire: TLS server name, or the Host of a plain HTTP request. */
-    private View flowRow(Monitor.TlsEvent event, int tone) {
+    /* -------------------------------------------------------------------- ble */
+
+    private View bleRow(final BleScan.Device d) {
+        int tone = riskTone(d.risk);
         LinearLayout card = rowShell(tone);
 
         LinearLayout left = new LinearLayout(this);
@@ -838,24 +835,139 @@ public class MainActivity extends Activity {
         left.setLayoutParams(new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView host = text(event.host, 11.5f, 0xFFDBE7F5, false);
-        host.setTypeface(Typeface.MONOSPACE);
-        host.setMaxLines(1);
-        host.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        left.addView(host);
+        TextView name = text(d.name.isEmpty() ? "(unnamed)" : d.name, 11.5f, 0xFFDBE7F5, false);
+        name.setTypeface(Typeface.MONOSPACE);
+        name.setMaxLines(1);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        left.addView(name);
 
-        TextView sub = text(event.app + "  ·  " + event.ip, 9f, MUTED_2, false);
+        TextView sub = text(d.address + "  ·  " + d.rssi + " dBm  ·  " + d.addressType,
+                9f, MUTED_2, false);
         sub.setTypeface(Typeface.MONOSPACE);
         sub.setPadding(0, dp(3), 0, 0);
         sub.setMaxLines(1);
         sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         left.addView(sub);
+
+        LinearLayout badges = new LinearLayout(this);
+        badges.setOrientation(LinearLayout.HORIZONTAL);
+        badges.setPadding(0, dp(5), 0, 0);
+        if (d.findings.isEmpty()) {
+            badges.addView(badge("no findings", ENC));
+        } else {
+            BleRisk.Finding top = d.findings.get(0);
+            String label = top.title.length() > 24 ? top.title.substring(0, 23) + "…" : top.title;
+            badges.addView(badge(label, severityTone(top.severity)));
+            if (d.findings.size() > 1) {
+                badges.addView(badge("+" + (d.findings.size() - 1), MUTED));
+            }
+        }
+        left.addView(badges);
         card.addView(left);
 
-        TextView time = text(clock.format(new Date(event.at)), 8.5f, MUTED_2, false);
-        time.setTypeface(Typeface.MONOSPACE);
-        card.addView(time);
+        TextView risk = text(d.tier.toUpperCase(Locale.US) + " " + d.risk, 8.5f, tone, true);
+        risk.setTypeface(Typeface.MONOSPACE);
+        risk.setLetterSpacing(0.1f);
+        risk.setPadding(dp(6), dp(2), dp(6), dp(2));
+        risk.setBackground(chipBg(tone, 0.09f, 0.28f));
+        risk.setGravity(Gravity.CENTER);
+        card.addView(risk);
+
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showBleReport(d);
+            }
+        });
         return card;
+    }
+
+    private View bleScanRow(int devices) {
+        LinearLayout row = rowShell(ACCENT);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(text("Reading advertisements", 10.5f, ACCENT, true));
+        box.addView(text(devices + (devices == 1 ? " device" : " devices")
+                + " heard · nothing is connected, paired or written to", 9f, MUTED, false));
+        row.addView(box, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(miniButton("Stop", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (ble != null) ble.stop();
+                refresh();
+            }
+        }));
+        return row;
+    }
+
+    private String bleHeadline(String state) {
+        if ("off".equals(state)) return "Bluetooth is off";
+        if ("blocked".equals(state)) return "Scan permission needed";
+        if ("unsupported".equals(state)) return "No Bluetooth adapter";
+        if ("failed".equals(state)) return "The scan was refused";
+        return "Scanning is paused";
+    }
+
+    private String bleDetail(Monitor.Snapshot s) {
+        if (s.bleNote != null && !s.bleNote.isEmpty()) return s.bleNote;
+        return "Tap to start reading BLE advertisements.";
+    }
+
+    private int bleAction(String state) {
+        if ("off".equals(state)) return 4;
+        return 5;
+    }
+
+    private void showBleReport(final BleScan.Device d) {
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("BLE vulnerability report");
+        b.setMessage(bleReportText(d));
+        b.setNegativeButton("Close", null);
+        b.setPositiveButton("Dismiss alert", new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                monitor.dismiss("ble:" + d.address);
+                refresh();
+            }
+        });
+        b.show();
+    }
+
+    /** Everything the report knows, as one readable block. */
+    private String bleReportText(BleScan.Device d) {
+        StringBuilder b = new StringBuilder();
+        b.append(d.name.isEmpty() ? "(unnamed device)" : d.name).append('\n');
+        b.append(d.address).append("  ·  ").append(d.addressType).append('\n');
+        b.append(d.rssi).append(" dBm  ·  ").append(d.connectable ? "connectable" : "not connectable");
+        if (d.txPower > -128) b.append("  ·  tx ").append(d.txPower).append(" dBm");
+        b.append('\n');
+        b.append("seen ").append(d.seen).append(d.seen == 1 ? " time" : " times")
+                .append("  ·  last ").append(ago(d.lastAt)).append('\n');
+        b.append("risk ").append(d.risk).append("/100  ·  ").append(d.tier).append("\n\n");
+        if (!d.uuids.isEmpty()) b.append("services: ").append(join(d.uuids)).append('\n');
+        if (!d.payload.isEmpty()) b.append("payload: ").append(join(d.payload)).append('\n');
+
+        b.append("\nFINDINGS\n");
+        for (BleRisk.Finding f : d.findings) {
+            b.append('\n').append(f.severity.toUpperCase(Locale.US)).append("  ·  ")
+                    .append(f.title).append('\n');
+            b.append(f.detail).append('\n');
+            if (!f.advice.isEmpty()) b.append("→ ").append(f.advice).append('\n');
+        }
+        b.append("\nAdvertisements are broadcast in the clear, so this is what the device"
+                + " says about itself. Whether it requires pairing or an encrypted link can"
+                + " only be tested by connecting, which Anomaly Watch never does.");
+        return b.toString();
+    }
+
+    private static String join(List<String> values) {
+        StringBuilder b = new StringBuilder();
+        for (String value : values) {
+            if (b.length() > 0) b.append(", ");
+            b.append(value);
+        }
+        return b.toString();
     }
 
     private View kvRow(String key, String value) {
@@ -919,7 +1031,9 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 if (action == 2) startDnsCapture();
                 else if (action == 3) openPrivateDns();
-                else openUsageSettings();
+                else if (action == 4) openBluetoothSettings();
+                else if (action == 5) askForBlePermission();
+                else if (action == 1) openUsageSettings();
             }
         });
         return card;
@@ -931,7 +1045,7 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.addView(text("Capture is on", 10.5f, ENC, true));
-        box.addView(text("IPv4 flows are relayed, so TLS names and plain HTTP are read from the wire.",
+        box.addView(text("IPv4 flows are relayed, so plaintext DNS lookups are read from the wire.",
                 9f, MUTED, false));
         row.addView(box, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(miniButton("Stop", false, new View.OnClickListener() {
@@ -1227,6 +1341,50 @@ public class MainActivity extends Activity {
             }
         } catch (Exception ignored) {
             // no settings activity available
+        }
+    }
+
+    private void openBluetoothSettings() {
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS));
+        } catch (Exception ignored) {
+            // no settings activity available
+        }
+    }
+
+    /**
+     * Android 12+ splits Bluetooth scanning out of location: BLUETOOTH_SCAN with
+     * neverForLocation is enough to read advertisements, and no location access
+     * is requested at all. Older releases only hand scan results to an app with
+     * fine location.
+     */
+    private boolean bleAllowed() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return checkSelfPermission("android.permission.BLUETOOTH_SCAN")
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void askForBlePermission() {
+        if (bleAllowed()) {
+            if (ble != null) ble.start();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            requestPermissions(new String[]{"android.permission.BLUETOOTH_SCAN"}, REQ_BLE);
+        } else {
+            requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION}, REQ_BLE);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQ_BLE) {
+            if (bleAllowed() && ble != null) ble.start();
+            refresh();
         }
     }
 

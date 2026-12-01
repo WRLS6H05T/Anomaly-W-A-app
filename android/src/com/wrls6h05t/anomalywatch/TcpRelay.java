@@ -22,22 +22,13 @@ import java.util.concurrent.TimeUnit;
  * With the whole IPv4 table routed into the tunnel every connection an app
  * makes arrives here as packets. Each flow is rebuilt towards its real
  * destination over a socket the VPN itself protects, which keeps the traffic
- * moving; the first bytes of the flow are copied out on the way so a TLS
- * connection can be named and a plaintext request can be read.
+ * moving. The payload is only forwarded, never inspected.
  *
  * The tunnel interface is local, so packets are not lost or reordered between
  * the app and this class: there is no retransmission here, only ordered
  * sequence numbers and a simple unacknowledged-bytes cap.
  */
 final class TcpRelay {
-
-    interface Events {
-        void tls(String ip, String sni, String app);
-
-        void http(String ip, String host, String request, String app);
-
-        String app(byte[] srcIp, int srcPort, byte[] dstIp, int dstPort);
-    }
 
     private static final int FIN = 0x01;
     private static final int SYN = 0x02;
@@ -46,7 +37,6 @@ final class TcpRelay {
     private static final int ACK = 0x10;
 
     private static final int MAX_FLOWS = 64;
-    private static final int MAX_SNIFF = 8192;
     private static final int MAX_UNACKED = 32 * 1024;
     private static final long IDLE_MS = 120_000;
     private static final int CONNECT_TIMEOUT_MS = 12_000;
@@ -55,14 +45,12 @@ final class TcpRelay {
 
     private final VpnService vpn;
     private final OutputStream tun;
-    private final Events events;
     private final String resolver;
     private final Map<String, Flow> flows = new HashMap<String, Flow>();
 
-    TcpRelay(VpnService vpn, OutputStream tun, Events events, String resolver) {
+    TcpRelay(VpnService vpn, OutputStream tun, String resolver) {
         this.vpn = vpn;
         this.tun = tun;
-        this.events = events;
         this.resolver = resolver;
     }
 
@@ -133,7 +121,6 @@ final class TcpRelay {
                 System.arraycopy(packet, at, data, 0, length);
                 flow.theirNext = seq + payloadLength;
                 flow.offer(data);
-                flow.sniff(data, length);
             }
         }
         if ((flags & FIN) != 0) {
@@ -282,10 +269,6 @@ final class TcpRelay {
         final int dstPort;
 
         final LinkedBlockingQueue<byte[]> queue = new LinkedBlockingQueue<byte[]>(512);
-        final byte[] sniff = new byte[MAX_SNIFF];
-        int sniffed;
-        String app;
-        boolean sniffDone;
 
         long myNext;
         long theirNext;
@@ -439,36 +422,6 @@ final class TcpRelay {
 
         void offer(byte[] data) {
             queue.offer(data); // a full queue drops the chunk; the app retries it
-        }
-
-        void sniff(byte[] data, int length) {
-            if (sniffDone) return;
-            int copy = Math.min(length, MAX_SNIFF - sniffed);
-            if (copy > 0) {
-                System.arraycopy(data, 0, sniff, sniffed, copy);
-                sniffed += copy;
-            }
-            Payload.Hit hit = Payload.inspect(sniff, sniffed);
-            if (hit == null) return;
-            sniffDone = true;
-            if (hit.kind == Payload.TLS) {
-                events.tls(ip(dstIp), hit.host, app());
-            } else if (hit.kind == Payload.HTTP) {
-                events.http(ip(dstIp), hit.host.isEmpty() ? ip(dstIp) : hit.host,
-                        hit.note, app());
-            }
-        }
-
-        private String app() {
-            if (app != null) return app;
-            String name = "";
-            try {
-                name = events.app(srcIp, srcPort, dstIp, dstPort);
-            } catch (Exception ignored) {
-                // attribution is best effort
-            }
-            app = name == null || name.isEmpty() ? "unknown app" : name;
-            return app;
         }
 
         void close() {

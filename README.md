@@ -5,28 +5,28 @@ A network monitor that watches live traffic and alerts you when it sees **unveri
 | Build | What it watches | Where |
 | --- | --- | --- |
 | **Desktop** (`server.js`, `lib/`, `public/`) | This computer's sockets: endpoints, processes, listeners | `http://127.0.0.1:4177` |
-| **Android** (`android/`) | The phone's networks, sockets and plaintext DNS, with background alerts | `dist/anomaly-watch-1.8.apk` |
+| **Android** (`android/`) | The phone's networks, Bluetooth LE devices and plaintext DNS, with background alerts | `dist/anomaly-watch-1.9.apk` |
 
 Both share the same idea: learn what is normal for this device, then flag anything new, and flag anything that is not encrypted.
 
-[![Download APK](https://img.shields.io/badge/download-anomaly--watch--1.8.apk-58A6FF?style=for-the-badge)](https://github.com/WRLS6H05T/Anomaly-W-A-app/raw/main/dist/anomaly-watch-1.8.apk)
+[![Download APK](https://img.shields.io/badge/download-anomaly--watch--1.9.apk-58A6FF?style=for-the-badge)](https://github.com/WRLS6H05T/Anomaly-W-A-app/raw/main/dist/anomaly-watch-1.9.apk)
 
 **Direct download (right-click → Save link as, or just open it on the phone):**
-<https://github.com/WRLS6H05T/Anomaly-W-A-app/raw/main/dist/anomaly-watch-1.8.apk>
+<https://github.com/WRLS6H05T/Anomaly-W-A-app/raw/main/dist/anomaly-watch-1.9.apk>
 
-> `anomaly-watch-1.8.apk` · signed · Android 8.0+ · package `com.wrls6h05t.anomalywatch`
-> The file also lives in the repo at [`dist/anomaly-watch-1.8.apk`](https://github.com/WRLS6H05T/Anomaly-W-A-app/blob/main/dist/anomaly-watch-1.8.apk) — use its **Download** button if the raw link is blocked by your browser.
+> `anomaly-watch-1.9.apk` · signed · Android 8.0+ · package `com.wrls6h05t.anomalywatch`
+> The file also lives in the repo at [`dist/anomaly-watch-1.9.apk`](https://github.com/WRLS6H05T/Anomaly-W-A-app/blob/main/dist/anomaly-watch-1.9.apk) — use its **Download** button if the raw link is blocked by your browser.
 >
-> **First run:** open the **Traffic** tab and tap the first row → enable Usage access for Anomaly Watch. Android does not report other apps' traffic without it, which is why the list can look empty.
+> **First run:** open the **Traffic** tab and tap the first row → enable Usage access for Anomaly Watch. Android does not report other apps' traffic without it, which is why the list can look empty. The **BLE** tab asks for the Bluetooth scan permission once (no location access); after that, nearby advertisements fill the list while the app is open.
 
 ---
 
 ## Android app
 
-**Install:** sideload `dist/anomaly-watch-1.8.apk` (Android 8.0 or newer):
+**Install:** sideload `dist/anomaly-watch-1.9.apk` (Android 8.0 or newer):
 
 ```bash
-adb install dist/anomaly-watch-1.8.apk
+adb install dist/anomaly-watch-1.9.apk
 ```
 
 or copy the APK to the phone and open it (allow installs from unknown sources once).
@@ -35,16 +35,17 @@ or copy the APK to the phone and open it (allow installs from unknown sources on
 
 - Measures **per-app traffic** every 4 seconds through `NetworkStatsManager` — bytes up and down per UID over the last two minutes, resolved to an app name. This is the view that works on modern Android without root.
 - Also tries the kernel socket table (`/proc/net/tcp{,6}`, `udp{,6}`) and shows those rows when the platform allows it.
-- **Relays traffic through a local VpnService** so the clear parts of a connection become visible without root: the tunnel takes the whole IPv4 table, every flow is replayed to its real destination over a socket the VPN protects, and the first bytes are read on the way through. That gives the domain of each DNS lookup, the **server name (SNI) of every TLS handshake**, and the **host and request line of plain HTTP** — all of which travel unencrypted even when the connection itself is not. The TLS card counts the handshakes it sees and the Traffic tab lists each host; a plain HTTP request also raises an `unencrypted-traffic` alert. The first two minutes after capture starts only build the domain baseline, so a fresh start does not flood the feed with alerts. The capture is a foreground service with its own notification, so Android keeps it running after you leave the app; it re-arms itself on the next launch once the tunnel has been approved, and **Stop** at the top of the Traffic tab shuts it down until you start it again.
+- **Scans Bluetooth LE advertisements and rates every device it hears.** Passive scanning only — nothing is connected, paired or written to. Each device gets a vulnerability report over the advertisement itself: open UART bridges (Nordic UART, HM‑10/FFE0/FFF0), HID devices that may accept any host, tracker and beacon formats (Apple Find My, iBeacon, Samsung tags, Eddystone), health sensors served without a bond, fixed public addresses, and the plaintext payload anyone in range can read. A new device lands in the alert feed; its row opens the full report with what to check. Scanning runs while the dashboard is open and stops when you leave it.
+- **Relays traffic through a local VpnService** so the clear parts of a connection become visible without root: the tunnel takes the whole IPv4 table, every flow is replayed to its real destination over a socket the VPN protects, and the domain of each **plaintext DNS lookup** is recorded on the way through. TCP payloads are forwarded untouched — no TLS or HTTP inspection. The first two minutes after capture starts only build the domain baseline, so a fresh start does not flood the feed with alerts. The capture is a foreground service with its own notification, so Android keeps it running after you leave the app; it re-arms itself on the next launch once the tunnel has been approved, and **Stop** at the top of the Traffic tab shuts it down until you start it again.
 - Fingerprints the network it is attached to (transport, SSID/interface, gateway, DNS servers, Private DNS, VPN, metered) and remembers the ones it has seen.
 - Runs in a foreground service, so it keeps watching while the app is closed, and posts a notification for high/critical findings.
-- Carries the same look as the desktop dashboard: identical palette, five stat cards with colour rails, segmented tabs, and alert cards with a severity rail, mono metadata and inline Trust/Dismiss actions.
+- Carries the same look as the desktop dashboard: identical palette, five stat cards with colour rails, segmented tabs, and alert cards with a severity rail, mono metadata and inline Trust/Dismiss actions. The stat row reads **Active apps · BLE devices · BLE at risk · Unverified · Open alerts**, and the tabs are **Alerts · Traffic · Network · BLE**.
 
 **Alerts**
 
 | Alert | Trigger |
 | --- | --- |
-| `unencrypted-traffic` | A plaintext protocol to a non-loopback peer (severity from the port table), or a plain HTTP request read in the tunnel (high) |
+| `unencrypted-traffic` | A plaintext protocol to a non-loopback peer (severity from the port table) |
 | `exposed-service` | A high/critical plaintext service listening on all interfaces |
 | `unverified-endpoint` | Outbound connection to an endpoint that is not in the baseline |
 | `unverified-process` | An app or UID not in the baseline is using the network (socket-level, when readable) |
@@ -52,14 +53,28 @@ or copy the APK to the phone and open it (allow installs from unknown sources on
 | `unverified-network` | The device joined a network it has never been on before |
 | `unencrypted-network` | Wi-Fi/Ethernet with Private DNS off and no VPN — DNS queries leave in clear text |
 | `unverified-domain` | An app resolved a domain that is not in the baseline. **Low** for a new domain from a known app, **medium** when the asking app is new too |
+| `unverified-ble` | A BLE device was heard for the first time (not in the BLE baseline). Severity follows its report: **low/medium/high/critical** |
 | `system` | Informational: baseline established or refreshed |
 
-Open the **Alerts** tab and tap a finding to **Dismiss** it or **Trust** its endpoint. **Re-baseline** accepts the current state as known. The **Traffic** tab lists each app with its download/upload bytes for the last two minutes (new apps in amber, known ones in blue) and appends any raw sockets the platform exposes; the **Network** tab shows the current network fingerprint and baseline sizes.
+Open the **Alerts** tab and tap a finding to **Dismiss** it or **Trust** its endpoint. **Re-baseline** accepts the current state as known (BLE devices heard so far included). The **Traffic** tab lists each app with its download/upload bytes for the last two minutes (new apps in amber, known ones in blue), appends any raw sockets the platform exposes, and lists every plaintext DNS lookup with its app and resolver. The **Network** tab shows the current network fingerprint and baseline sizes; the **BLE** tab lists nearby devices sorted by risk, and tapping one opens its vulnerability report.
+
+### BLE vulnerability report
+
+Every report is built from the advertisement alone, so it describes what the device tells the world rather than what a live attack would find:
+
+| Check | What raises it |
+| --- | --- |
+| Open serial bridge | A UART-over-BLE service (Nordic UART, HM‑10, `FFE0`/`FFF0` clones) — these modules usually accept read/write with no passkey |
+| Input device | HID over GATT (`1812`): may accept the next host without confirmation |
+| Tracker / beacon | Apple Find My (`0x12`), iBeacon, Apple continuity, Samsung tags, Eddystone — unauthenticated, cloneable, sometimes following you |
+| Health or sensor data | Heart rate, thermometer, blood pressure, environment, weight scale served without an explicit bond |
+| Address privacy | Fixed IEEE address (trackable everywhere) vs. static random (stable) vs. resolvable private (rotating) |
+| Broadcast in the clear | Name, vendor id and service data readable and replayable by any radio nearby — inherent to BLE |
 
 **Build it yourself** (no Gradle needed — the script drives aapt2, javac, d8, zipalign and apksigner directly):
 
 ```bash
-bash android/build.sh        # writes ../dist/anomaly-watch-1.8.apk
+bash android/build.sh        # writes ../dist/anomaly-watch-1.9.apk
 ```
 
 Requires the Android SDK (build-tools 36.0.0, platform android-34) and any JDK. `android/release.keystore` signs the APK (alias and passwords: `anomalywatch`); keep it if you want later builds to install over this one.
@@ -67,10 +82,11 @@ Requires the Android SDK (build-tools 36.0.0, platform android-34) and any JDK. 
 **Android limitations, honestly**
 
 - Android does not hand other apps' sockets to unprivileged apps, so per-app **byte counts** are the reliable signal. The raw socket list is usually just this app's own entries, and the app says so instead of inventing rows.
-- The **TLS** card counts real TLS handshakes while capture runs. Without capture it reads **—** / `blocked by OS`: SELinux denies `/proc/net/tcp{,6}` (`avc: denied { read } … proc_net_tcp_udp`), so the socket table cannot be counted.
-- **PLAINTEXT** counts the plaintext DNS lookups actually observed, with the plain HTTP request count underneath. The Traffic tab lists each domain, each TLS host and each plain HTTP host with its app and endpoint. Without capture the card falls back to `—`.
-- Capture covers **IPv4 TCP plus UDP DNS**. QUIC (UDP 443) and IPv6 are not read, so an app that uses only those shows no name here; most apps fall back to TCP once their QUIC packets go unanswered. While capture runs the app relays every IPv4 flow, so **Stop** is also the way back to the normal network path.
-- A VPN cannot be told which app owns a relayed flow on every build, so a captured host can be labelled `unknown app` even though the host itself is exact.
+- Android does not expose TLS or HTTP payloads to an unprivileged app, so this build no longer claims to: the tunnel records plaintext DNS only and forwards every other byte untouched.
+- Capture covers **IPv4 TCP plus UDP DNS**. QUIC (UDP 443) and IPv6 are not read, so an app that uses only those shows no lookup here. While capture runs the app relays every IPv4 flow, so **Stop** is also the way back to the normal network path.
+- A VPN cannot be told which app owns a relayed flow on every build, so a captured lookup can be labelled `unknown app` even though the domain itself is exact.
+- The BLE report is **advertisement-level**: it never connects, so it cannot prove whether a device requires pairing, whether its GATT table is open, or which firmware it runs. The address split (public / static random / resolvable private) comes from the two top bits of the address, and installed apps are not attributed to BLE traffic.
+- Bluetooth scanning runs only while the dashboard is on screen. Android needs a foreground service of its own (`connectedDevice`) to scan in the background, and this build does not claim that permission.
 - With **Private DNS** set to a hostname, lookups are encrypted before they reach the tunnel. The Traffic tab says so and links straight to the setting instead of showing an empty list.
 - Per-app traffic requires **Usage access**, granted once in Settings (the Traffic tab links straight there). Until it is granted, only the network-level checks run.
 - Encryption is judged from the port knowledge base, not from packet contents — a service on an unusual port reads as *unknown*.
@@ -169,11 +185,13 @@ android/src/…/NetScan.java   /proc/net socket parsing, address decoding
 android/src/…/NetInfo.java   network fingerprint (SSID, gateway, DNS, VPN)
 android/src/…/Traffic.java   per-app traffic via NetworkStatsManager
 android/src/…/Ports.java     shared port knowledge base
+android/src/…/BleScan.java   passive BLE advertisement scanning and parsing
+android/src/…/BleRisk.java   BLE vulnerability report rules
 android/src/…/Monitor.java   baseline, alert rules, JSON persistence
 android/src/…/WatchService.java  foreground service + notifications
 android/src/…/MainActivity.java  dashboard UI
 android/build.sh             Gradle-free APK build (aapt2 → javac → d8 → apksigner)
-dist/anomaly-watch-1.8.apk   signed, installable Android build
+dist/anomaly-watch-1.9.apk   signed, installable Android build
 ```
 
 ## Limitations (both builds)

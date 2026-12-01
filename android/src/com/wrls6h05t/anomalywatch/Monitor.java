@@ -7,9 +7,12 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -22,6 +25,8 @@ final class Monitor {
     private static final String PREFS = "anomaly_watch";
     private static final String KEY = "state";
     private static final int MAX_NOTIFIED = 3000;
+    /** BLE devices kept in the list; the weakest ones seen longest ago drop off. */
+    private static final int MAX_BLE = 160;
     /** Window used for per-app traffic totals; NetworkStats buckets are coarse. */
     private static final long TRAFFIC_WINDOW_MS = 120_000;
     /** After capture starts, domains only build the baseline this long (no flood). */
@@ -73,14 +78,6 @@ final class Monitor {
         long at;
     }
 
-    /** A host named by a TLS handshake or by a plain HTTP request. */
-    static final class TlsEvent {
-        String host = "";
-        String app = "";
-        String ip = "";
-        long at;
-    }
-
     static final class Snapshot {
         List<Alert> alerts = new ArrayList<>();
         List<Conn> conns = new ArrayList<>();
@@ -105,12 +102,10 @@ final class Monitor {
         int plaintextDns;
         int domainsKnown;
         boolean dnsRunning;
-        List<TlsEvent> tls = new ArrayList<>();
-        List<TlsEvent> http = new ArrayList<>();
-        int tlsCount;
-        int tlsHosts;
-        int plaintextHttp;
-        int httpHosts;
+        List<BleScan.Device> ble = new ArrayList<>();
+        int bleRisky;
+        String bleState = "idle";
+        String bleNote = "";
     }
 
     private final Context ctx;
@@ -138,12 +133,10 @@ final class Monitor {
     private final List<DnsEvent> dns = new ArrayList<>();
     private int plaintextDns;
     private long dnsQuietUntil;
-    private final List<TlsEvent> tls = new ArrayList<>();
-    private final List<TlsEvent> http = new ArrayList<>();
-    private final Map<String, Long> tlsHosts = new HashMap<>();
-    private final Map<String, Long> httpHosts = new HashMap<>();
-    private int tlsCount;
-    private int plaintextHttp;
+    private final Map<String, BleScan.Device> ble = new LinkedHashMap<>();
+    private final Map<String, Long> bleKnown = new HashMap<>();
+    private String bleState = "idle";
+    private String bleNote = "";
     private List<Traffic.AppUse> apps = new ArrayList<>();
     private boolean usageGranted;
     private String trafficNote = "";
@@ -394,12 +387,20 @@ final class Monitor {
         s.plaintextDns = plaintextDns;
         s.domainsKnown = domains.size();
         s.dnsRunning = DnsVpnService.RUNNING;
-        s.tls = new ArrayList<>(tls);
-        s.http = new ArrayList<>(http);
-        s.tlsCount = tlsCount;
-        s.tlsHosts = tlsHosts.size();
-        s.plaintextHttp = plaintextHttp;
-        s.httpHosts = httpHosts.size();
+        List<BleScan.Device> heard = new ArrayList<>(ble.values());
+        Collections.sort(heard, new Comparator<BleScan.Device>() {
+            @Override
+            public int compare(BleScan.Device a, BleScan.Device b) {
+                if (a.risk != b.risk) return b.risk - a.risk;
+                return b.rssi - a.rssi;
+            }
+        });
+        for (BleScan.Device d : heard) {
+            s.ble.add(d.copy());
+            if (d.risk >= 50) s.bleRisky++;
+        }
+        s.bleState = bleState;
+        s.bleNote = bleNote;
         s.usageGranted = usageGranted;
         s.trafficNote = trafficNote;
         s.appsKnown = appSeen.size();
@@ -486,53 +487,79 @@ final class Monitor {
         fresh.add(a);
     }
 
-    /** Every TLS ClientHello names its server before the encryption starts. */
-    synchronized void recordTls(String ip, String sni, String app) {
+    /** Called for every BLE advertisement; a device is reported once, on first sight. */
+    synchronized void recordBle(BleScan.Device device) {
+        if (device == null || device.address == null || device.address.isEmpty()) return;
         long now = System.currentTimeMillis();
-        String host = sni == null ? "" : sni;
-        tlsCount++;
-        if (!host.isEmpty()) {
-            tlsHosts.put(host, now);
-            if (tlsHosts.size() > 2000) tlsHosts.clear();
+
+        BleScan.Device seen = ble.get(device.address);
+        if (seen != null) {
+            // Advertisements repeat every few hundred milliseconds: refresh the
+            // signal and the counters, keep the report from the first payload.
+            seen.rssi = device.rssi;
+            seen.lastAt = now;
+            seen.seen++;
+            if (seen.name.isEmpty()) seen.name = device.name;
+            seen.connectable = device.connectable;
+            return;
         }
-        TlsEvent event = new TlsEvent();
-        event.host = host.isEmpty() ? "(no server name)" : host;
-        event.app = app == null || app.isEmpty() ? "unknown app" : app;
-        event.ip = ip == null ? "" : ip;
-        event.at = now;
-        tls.add(0, event);
-        while (tls.size() > 60) tls.remove(tls.size() - 1);
-    }
 
-    /** Plain HTTP puts the host and the request line on the wire for anyone to read. */
-    synchronized void recordHttp(String ip, String host, String request, String app) {
-        long now = System.currentTimeMillis();
-        String target = host == null || host.isEmpty() ? "unknown host" : host;
-        String from = app == null || app.isEmpty() ? "unknown app" : app;
-        plaintextHttp++;
-        httpHosts.put(target, now);
-        if (httpHosts.size() > 2000) httpHosts.clear();
+        device.firstAt = now;
+        device.lastAt = now;
+        device.seen = 1;
+        BleRisk.assess(device);
+        ble.put(device.address, device);
+        trimBle();
 
-        TlsEvent event = new TlsEvent();
-        event.host = target;
-        event.app = from;
-        event.ip = ip == null ? "" : ip;
-        event.at = now;
-        http.add(0, event);
-        while (http.size() > 60) http.remove(http.size() - 1);
+        boolean known = bleKnown.containsKey(device.address);
+        bleKnown.put(device.address, now);
+        if (known) return;
 
-        String key = "http:" + target;
+        String key = "ble:" + device.address;
         if (muted.containsKey(key) || notified.containsKey(key)) return;
         notified.put(key, now);
-        Alert a = alert(key, "unencrypted-traffic", "high",
-                "Unencrypted HTTP to " + target,
-                from + " sent " + (request == null || request.isEmpty() ? "a request" : request)
-                        + " to " + target + " in clear text"
-                        + (ip == null || ip.isEmpty() ? "" : " (" + ip + ")")
-                        + ": anyone on the path reads it and can change it.",
-                ip == null ? "" : ip);
+
+        String label = device.name.isEmpty() ? device.address : device.name;
+        String top = BleRisk.top(device);
+        Alert a = alert(key, "unverified-ble", alertSeverity(device.risk),
+                "New BLE device: " + label,
+                label + " (" + device.address + ", " + device.rssi + " dBm) is advertising nearby."
+                        + (top.isEmpty()
+                        ? " Nothing weak stands out in its advertisement."
+                        : " " + top + " — " + device.findings.size() + " finding"
+                        + (device.findings.size() == 1 ? "" : "s") + " in the BLE tab."),
+                "");
         feed.add(0, a);
         fresh.add(a);
+    }
+
+    /** Risk buckets map onto the alert severities the feed already uses. */
+    private static String alertSeverity(int risk) {
+        if (risk >= 70) return "critical";
+        if (risk >= 50) return "high";
+        if (risk >= 28) return "medium";
+        return "low";
+    }
+
+    private void trimBle() {
+        while (ble.size() > MAX_BLE) {
+            String oldest = null;
+            long when = Long.MAX_VALUE;
+            for (Map.Entry<String, BleScan.Device> entry : ble.entrySet()) {
+                if (entry.getValue().lastAt < when) {
+                    when = entry.getValue().lastAt;
+                    oldest = entry.getKey();
+                }
+            }
+            if (oldest == null) return;
+            ble.remove(oldest);
+        }
+    }
+
+    /** Bluetooth state, so the BLE tab can explain an empty list. */
+    synchronized void setBleState(String state, String note) {
+        bleState = state == null || state.isEmpty() ? "idle" : state;
+        bleNote = note == null ? "" : note;
     }
 
     private static boolean looksLikePackage(String app) {
@@ -545,12 +572,6 @@ final class Monitor {
         domains.clear();
         dns.clear();
         plaintextDns = 0;
-        tls.clear();
-        tlsHosts.clear();
-        tlsCount = 0;
-        http.clear();
-        httpHosts.clear();
-        plaintextHttp = 0;
         dnsQuietUntil = System.currentTimeMillis() + DNS_QUIET_MS;
     }
 
@@ -572,6 +593,7 @@ final class Monitor {
         for (Traffic.AppUse a : apps) {
             if (!a.key.isEmpty()) appSeen.put(a.key, now);
         }
+        for (String address : ble.keySet()) bleKnown.put(address, now);
         baselineAt = now;
         Iterator<Alert> it = feed.iterator();
         while (it.hasNext()) {
@@ -599,6 +621,7 @@ final class Monitor {
             readMap(o.optJSONObject("processes"), processes);
             readMap(o.optJSONObject("networks"), networks);
             readMap(o.optJSONObject("apps"), appSeen);
+            readMap(o.optJSONObject("ble"), bleKnown);
             readMap(o.optJSONObject("trusted"), trusted);
             readMap(o.optJSONObject("muted"), muted);
             JSONArray f = o.optJSONArray("feed");
@@ -629,6 +652,7 @@ final class Monitor {
             o.put("processes", writeMap(processes));
             o.put("networks", writeMap(networks));
             o.put("apps", writeMap(appSeen));
+            o.put("ble", writeMap(bleKnown));
             o.put("trusted", writeMap(trusted));
             o.put("muted", writeMap(muted));
             JSONArray f = new JSONArray();
