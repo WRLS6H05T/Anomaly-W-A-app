@@ -460,13 +460,20 @@ public class MainActivity extends Activity {
         statSubs[0].setText(s.usageGranted ? newApps + " new" : "needs access");
         statValues[0].setTextColor(s.usageGranted ? NEUTRAL : MUTED_2);
 
-        statValues[1].setText(socketsBlocked ? none : String.valueOf(encrypted));
-        statSubs[1].setText(socketsBlocked ? "blocked by OS" : s.total + " sockets");
-        statValues[1].setTextColor(socketsBlocked ? MUTED_2 : ENC);
+        if (s.dnsRunning) {
+            // The relay reads each TLS handshake, so these are real sessions now.
+            statValues[1].setText(String.valueOf(s.tlsCount));
+            statSubs[1].setText(s.tlsHosts + " hosts");
+            statValues[1].setTextColor(ENC);
+        } else {
+            statValues[1].setText(socketsBlocked ? none : String.valueOf(encrypted));
+            statSubs[1].setText(socketsBlocked ? "blocked by OS" : s.total + " sockets");
+            statValues[1].setTextColor(socketsBlocked ? MUTED_2 : ENC);
+        }
 
         if (s.dnsRunning) {
             statValues[2].setText(String.valueOf(s.plaintextDns));
-            statSubs[2].setText("DNS lookups");
+            statSubs[2].setText(s.plaintextHttp + " plain HTTP");
             statValues[2].setTextColor(PLAIN);
         } else {
             statValues[2].setText(socketsBlocked ? none : String.valueOf(s.plaintext));
@@ -537,8 +544,8 @@ public class MainActivity extends Activity {
             if (s.dnsRunning) {
                 rows.add(captureControl());
             } else {
-                rows.add(hintCard("Capture plaintext DNS",
-                        "The socket table is closed to apps, but the system resolver can be captured: tap to allow a local DNS tunnel that records every lookup made in clear text.", 2));
+                rows.add(hintCard("Capture TLS and plaintext",
+                        "The socket table is closed to apps, so tap to relay traffic through a local tunnel: it records DNS lookups, TLS server names and plain HTTP, all of which are in clear text on the wire.", 2));
             }
             if (!s.usageGranted) rows.add(hintCard("Per-app traffic is hidden",
                     "Android only reports other apps' traffic after you grant Usage access. Tap this row, then enable Anomaly Watch."));
@@ -561,6 +568,20 @@ public class MainActivity extends Activity {
                         rows.add(emptyCard("No lookups yet",
                                 "DNS capture is on. Domains will appear as apps resolve them."));
                     }
+                }
+            }
+            if (s.dnsRunning) {
+                rows.add(sectionLabel("TLS · " + s.tlsCount + " · " + s.tlsHosts + " HOSTS"));
+                for (Monitor.TlsEvent e : s.tls) rows.add(flowRow(e, ENC));
+                if (s.tls.isEmpty()) {
+                    rows.add(emptyCard("No TLS sessions yet",
+                            "A TLS handshake is named from its ClientHello, which travels in clear text."));
+                }
+                rows.add(sectionLabel("PLAINTEXT HTTP · " + s.plaintextHttp));
+                for (Monitor.TlsEvent e : s.http) rows.add(flowRow(e, PLAIN));
+                if (s.http.isEmpty()) {
+                    rows.add(emptyCard("No plain HTTP yet",
+                            "Nothing has sent an HTTP request in clear text since capture started."));
                 }
             }
             if (!s.conns.isEmpty()) {
@@ -806,6 +827,35 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    /** A host read off the wire: TLS server name, or the Host of a plain HTTP request. */
+    private View flowRow(Monitor.TlsEvent event, int tone) {
+        LinearLayout card = rowShell(tone);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView host = text(event.host, 11.5f, 0xFFDBE7F5, false);
+        host.setTypeface(Typeface.MONOSPACE);
+        host.setMaxLines(1);
+        host.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        left.addView(host);
+
+        TextView sub = text(event.app + "  ·  " + event.ip, 9f, MUTED_2, false);
+        sub.setTypeface(Typeface.MONOSPACE);
+        sub.setPadding(0, dp(3), 0, 0);
+        sub.setMaxLines(1);
+        sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        left.addView(sub);
+        card.addView(left);
+
+        TextView time = text(clock.format(new Date(event.at)), 8.5f, MUTED_2, false);
+        time.setTypeface(Typeface.MONOSPACE);
+        card.addView(time);
+        return card;
+    }
+
     private View kvRow(String key, String value) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -878,8 +928,8 @@ public class MainActivity extends Activity {
         LinearLayout row = rowShell(ENC);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.addView(text("DNS capture is on", 10.5f, ENC, true));
-        box.addView(text("Only port 53 enters the tunnel; every other flow keeps its path.",
+        box.addView(text("Capture is on", 10.5f, ENC, true));
+        box.addView(text("IPv4 flows are relayed, so TLS names and plain HTTP are read from the wire.",
                 9f, MUTED, false));
         row.addView(box, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(miniButton("Stop", false, new View.OnClickListener() {

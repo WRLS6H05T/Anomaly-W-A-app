@@ -73,6 +73,14 @@ final class Monitor {
         long at;
     }
 
+    /** A host named by a TLS handshake or by a plain HTTP request. */
+    static final class TlsEvent {
+        String host = "";
+        String app = "";
+        String ip = "";
+        long at;
+    }
+
     static final class Snapshot {
         List<Alert> alerts = new ArrayList<>();
         List<Conn> conns = new ArrayList<>();
@@ -97,6 +105,12 @@ final class Monitor {
         int plaintextDns;
         int domainsKnown;
         boolean dnsRunning;
+        List<TlsEvent> tls = new ArrayList<>();
+        List<TlsEvent> http = new ArrayList<>();
+        int tlsCount;
+        int tlsHosts;
+        int plaintextHttp;
+        int httpHosts;
     }
 
     private final Context ctx;
@@ -124,6 +138,12 @@ final class Monitor {
     private final List<DnsEvent> dns = new ArrayList<>();
     private int plaintextDns;
     private long dnsQuietUntil;
+    private final List<TlsEvent> tls = new ArrayList<>();
+    private final List<TlsEvent> http = new ArrayList<>();
+    private final Map<String, Long> tlsHosts = new HashMap<>();
+    private final Map<String, Long> httpHosts = new HashMap<>();
+    private int tlsCount;
+    private int plaintextHttp;
     private List<Traffic.AppUse> apps = new ArrayList<>();
     private boolean usageGranted;
     private String trafficNote = "";
@@ -374,6 +394,12 @@ final class Monitor {
         s.plaintextDns = plaintextDns;
         s.domainsKnown = domains.size();
         s.dnsRunning = DnsVpnService.RUNNING;
+        s.tls = new ArrayList<>(tls);
+        s.http = new ArrayList<>(http);
+        s.tlsCount = tlsCount;
+        s.tlsHosts = tlsHosts.size();
+        s.plaintextHttp = plaintextHttp;
+        s.httpHosts = httpHosts.size();
         s.usageGranted = usageGranted;
         s.trafficNote = trafficNote;
         s.appsKnown = appSeen.size();
@@ -460,6 +486,55 @@ final class Monitor {
         fresh.add(a);
     }
 
+    /** Every TLS ClientHello names its server before the encryption starts. */
+    synchronized void recordTls(String ip, String sni, String app) {
+        long now = System.currentTimeMillis();
+        String host = sni == null ? "" : sni;
+        tlsCount++;
+        if (!host.isEmpty()) {
+            tlsHosts.put(host, now);
+            if (tlsHosts.size() > 2000) tlsHosts.clear();
+        }
+        TlsEvent event = new TlsEvent();
+        event.host = host.isEmpty() ? "(no server name)" : host;
+        event.app = app == null || app.isEmpty() ? "unknown app" : app;
+        event.ip = ip == null ? "" : ip;
+        event.at = now;
+        tls.add(0, event);
+        while (tls.size() > 60) tls.remove(tls.size() - 1);
+    }
+
+    /** Plain HTTP puts the host and the request line on the wire for anyone to read. */
+    synchronized void recordHttp(String ip, String host, String request, String app) {
+        long now = System.currentTimeMillis();
+        String target = host == null || host.isEmpty() ? "unknown host" : host;
+        String from = app == null || app.isEmpty() ? "unknown app" : app;
+        plaintextHttp++;
+        httpHosts.put(target, now);
+        if (httpHosts.size() > 2000) httpHosts.clear();
+
+        TlsEvent event = new TlsEvent();
+        event.host = target;
+        event.app = from;
+        event.ip = ip == null ? "" : ip;
+        event.at = now;
+        http.add(0, event);
+        while (http.size() > 60) http.remove(http.size() - 1);
+
+        String key = "http:" + target;
+        if (muted.containsKey(key) || notified.containsKey(key)) return;
+        notified.put(key, now);
+        Alert a = alert(key, "unencrypted-traffic", "high",
+                "Unencrypted HTTP to " + target,
+                from + " sent " + (request == null || request.isEmpty() ? "a request" : request)
+                        + " to " + target + " in clear text"
+                        + (ip == null || ip.isEmpty() ? "" : " (" + ip + ")")
+                        + ": anyone on the path reads it and can change it.",
+                ip == null ? "" : ip);
+        feed.add(0, a);
+        fresh.add(a);
+    }
+
     private static boolean looksLikePackage(String app) {
         return app != null && app.indexOf('.') > 0
                 && !app.startsWith("uid ") && !"system resolver".equals(app);
@@ -470,6 +545,12 @@ final class Monitor {
         domains.clear();
         dns.clear();
         plaintextDns = 0;
+        tls.clear();
+        tlsHosts.clear();
+        tlsCount = 0;
+        http.clear();
+        httpHosts.clear();
+        plaintextHttp = 0;
         dnsQuietUntil = System.currentTimeMillis() + DNS_QUIET_MS;
     }
 

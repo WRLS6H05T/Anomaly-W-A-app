@@ -29,15 +29,15 @@ import java.util.concurrent.Executors;
 
 /**
  * The kernel socket table is closed to apps, so the only way to observe real
- * traffic is to become the network's DNS resolver.
+ * traffic is to sit in its path.
  *
- * Traffic is NOT routed through the tunnel: the only route added is the fake
- * resolver address, so just the system's DNS queries come here. Each query is
- * forwarded to the real resolver over a protected socket and the reply is
- * written back, which keeps name resolution working while recording every
- * lookup made in clear text.
+ * The tunnel takes the whole IPv4 table, so DNS queries, TLS handshakes and
+ * plain HTTP all arrive here as packets. Every query and flow is relayed back
+ * out over a protected socket, which keeps the device online while recording
+ * what is still in clear text: the domain in a lookup, the server name in a TLS
+ * ClientHello, and the host and request line of an HTTP request.
  */
-public class DnsVpnService extends VpnService {
+public class DnsVpnService extends VpnService implements TcpRelay.Events {
 
     static volatile boolean RUNNING;
 
@@ -56,6 +56,7 @@ public class DnsVpnService extends VpnService {
     private Thread pumpThread;
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
     private int lookups;
+    private TcpRelay relay;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -80,13 +81,16 @@ public class DnsVpnService extends VpnService {
         }
         try {
             Builder builder = new Builder();
-            builder.setSession("Anomaly Watch DNS");
+            builder.setSession("Anomaly Watch capture");
             builder.addAddress(TUN_IP, 32);
             // Advertise a resolver that lives inside the tunnel. Android's own
             // resolver bypasses routes to the real servers, so this is the only
             // way its queries reach us; everything except DNS keeps its path.
             builder.addDnsServer(TUN_DNS);
             builder.addRoute(TUN_DNS, 32);
+            // The whole IPv4 table, otherwise no payload is ever visible. Each
+            // flow is relayed out again by TcpRelay; IPv6 keeps its own path.
+            builder.addRoute("0.0.0.0", 0);
             builder.setMtu(1500);
             builder.setBlocking(true);
             tun = builder.establish();
@@ -115,6 +119,10 @@ public class DnsVpnService extends VpnService {
     private void stopCapture() {
         running = false;
         RUNNING = false;
+        if (relay != null) {
+            relay.closeAll();
+            relay = null;
+        }
         if (tun != null) {
             try {
                 tun.close();
@@ -133,7 +141,7 @@ public class DnsVpnService extends VpnService {
         if (nm == null) return;
         NotificationChannel channel = new NotificationChannel(CH_DNS, "DNS capture",
                 NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("Keeps the plaintext DNS capture alive while the app is closed");
+        channel.setDescription("Keeps the capture alive while the app is closed");
         nm.createNotificationChannel(channel);
         try {
             startForeground(FG_ID, captureNotification(0));
@@ -153,7 +161,7 @@ public class DnsVpnService extends VpnService {
         return new Notification.Builder(this, CH_DNS)
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setContentTitle("Anomaly Watch · DNS capture")
-                .setContentText(count == 0 ? "Recording plaintext lookups"
+                .setContentText(count == 0 ? "Recording DNS, TLS names and plain HTTP"
                         : count + " lookups recorded")
                 .setContentIntent(pending)
                 .setOngoing(true)
@@ -176,6 +184,10 @@ public class DnsVpnService extends VpnService {
         running = false;
         RUNNING = false;
         stopForeground(true);
+        if (relay != null) {
+            relay.closeAll();
+            relay = null;
+        }
         if (tun != null) {
             try {
                 tun.close();
@@ -193,6 +205,7 @@ public class DnsVpnService extends VpnService {
     private void pump() {
         FileInputStream in = new FileInputStream(tun.getFileDescriptor());
         FileOutputStream out = new FileOutputStream(tun.getFileDescriptor());
+        relay = new TcpRelay(this, out, this, TUN_DNS);
         byte[] buffer = new byte[32767];
         while (running) {
             int length;
@@ -204,6 +217,14 @@ public class DnsVpnService extends VpnService {
             if (length <= 0) continue;
             final byte[] packet = new byte[length];
             System.arraycopy(buffer, 0, packet, 0, length);
+            boolean ipv4 = length > 20 && (packet[0] >> 4) == 4;
+            int protocol = ipv4 ? packet[9] & 0xFF : -1;
+            if (protocol == 6) {
+                // TCP only queues and writes here, so the pump never stalls.
+                if (relay != null) relay.handle(packet);
+                continue;
+            }
+            if (protocol != 17) continue; // QUIC and the rest carry nothing readable
             final List<String> upstream = upstreamServers();
             if (upstream.isEmpty()) continue;
             try {
@@ -257,7 +278,9 @@ public class DnsVpnService extends VpnService {
             // Reverse lookups are noise in a per-app view; forward them, don't list them.
             boolean recordable = !domain.endsWith(".in-addr.arpa") && !domain.endsWith(".ip6.arpa");
             if (recordable) {
-                String app = ownerName(packet, ihl, srcPort);
+                byte[] srcIp = {packet[12], packet[13], packet[14], packet[15]};
+                byte[] dstIp = {packet[16], packet[17], packet[18], packet[19]};
+                String app = ownerName(srcIp, srcPort, dstIp, DNS_PORT, 17);
                 Log.d("anomalywatch", "dns " + domain + " from " + app);
                 Monitor.get(this).recordDns(domain, app, upstream.get(0));
                 updateNotification();
@@ -370,19 +393,15 @@ public class DnsVpnService extends VpnService {
 
     /* ------------------------------------------------------------------ peers */
 
-    private String ownerName(byte[] packet, int ihl, int srcPort) {
+    private String ownerName(byte[] srcIp, int srcPort, byte[] dstIp, int dstPort, int protocol) {
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 ConnectivityManager cm =
                         (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
                 if (cm != null) {
-                    InetAddress local = InetAddress.getByAddress(new byte[]{
-                            packet[12], packet[13], packet[14], packet[15]});
-                    InetAddress remote = InetAddress.getByAddress(new byte[]{
-                            packet[16], packet[17], packet[18], packet[19]});
-                    int uid = cm.getConnectionOwnerUid(17,
-                            new InetSocketAddress(local, srcPort),
-                            new InetSocketAddress(remote, DNS_PORT));
+                    int uid = cm.getConnectionOwnerUid(protocol,
+                            new InetSocketAddress(InetAddress.getByAddress(srcIp), srcPort),
+                            new InetSocketAddress(InetAddress.getByAddress(dstIp), dstPort));
                     if (uid > 0) {
                         String[] packages = getPackageManager().getPackagesForUid(uid);
                         if (packages != null && packages.length > 0) return packages[0];
@@ -393,7 +412,27 @@ public class DnsVpnService extends VpnService {
         } catch (Exception ignored) {
             // attribution is best effort
         }
-        return "system resolver";
+        return protocol == 6 ? "unknown app" : "system resolver";
+    }
+
+    /* ----------------------------------------------------------------- events */
+
+    @Override
+    public void tls(String ip, String sni, String app) {
+        Log.d("anomalywatch", "tls " + (sni == null || sni.isEmpty() ? "(no sni)" : sni)
+                + " via " + ip + " from " + app);
+        Monitor.get(this).recordTls(ip, sni, app);
+    }
+
+    @Override
+    public void http(String ip, String host, String request, String app) {
+        Log.d("anomalywatch", "http " + host + " via " + ip + " from " + app);
+        Monitor.get(this).recordHttp(ip, host, request, app);
+    }
+
+    @Override
+    public String app(byte[] srcIp, int srcPort, byte[] dstIp, int dstPort) {
+        return ownerName(srcIp, srcPort, dstIp, dstPort, 6);
     }
 
     /** The real resolvers, read from the network underneath the tunnel. */
