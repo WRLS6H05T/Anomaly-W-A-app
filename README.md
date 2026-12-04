@@ -143,6 +143,8 @@ Then open http://127.0.0.1:4177. Stop it with Ctrl+C.
 | `NETWATCH_HOST`    | `127.0.0.1` | Interface to bind             |
 | `NETWATCH_POLL_MS` | `2500`      | Scan interval in milliseconds |
 
+Each scan spawns `netstat` (and occasionally `tasklist`/`ps`), so the interval is not free. When no dashboard has been connected for 30 seconds the monitor drops to one scan every 10 seconds (never below that) and keeps learning the baseline; opening the dashboard or calling the API returns it to `NETWATCH_POLL_MS` and triggers an immediate scan. Scans that change nothing are not re-sent to the browser and do not rewrite `data/state.json`.
+
 ### How detection works
 
 Every scan is evaluated two ways.
@@ -182,6 +184,8 @@ Alerts are deduplicated, persisted, and survive restarts until dismissed or clea
 | `/api/ack` | POST `{ key }` | Dismiss one alert |
 | `/api/alerts/clear` | POST | Clear the alert feed |
 | `/api/baseline` | POST | Re-baseline from current state |
+
+Snapshots carry a `version` that increases only when the visible state changes. `/api/stream` sends a frame on those changes alone, so a dashboard left open on an idle machine receives nothing rather than a full snapshot every poll.
 
 ---
 

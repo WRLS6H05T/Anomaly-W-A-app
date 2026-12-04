@@ -21,8 +21,16 @@ const MIME = {
   '.json': 'application/json; charset=utf-8'
 };
 
+// Scanning costs a process spawn per tick, so when nobody has the dashboard
+// open the monitor slows down instead of burning CPU in the background. It
+// still keeps learning, and the next request or stream resumes full speed.
+const IDLE_MS = Math.max(POLL_MS * 4, 10_000);
+const IDLE_AFTER = 30_000;
+
 const monitor = new Monitor({ pollMs: POLL_MS });
 const clients = new Set();
+let lastActivity = Date.now();
+let tickTimer = null;
 
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body);
@@ -71,6 +79,12 @@ function broadcast() {
   }
 }
 
+// User actions always reach the browser; scans only do when something changed.
+function publish() {
+  monitor.takeViewChange();
+  broadcast();
+}
+
 function openStream(req, res) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -81,6 +95,11 @@ function openStream(req, res) {
   res.write(`retry: 2000\n\n`);
   res.write(`data: ${JSON.stringify(monitor.snapshot)}\n\n`);
   clients.add(res);
+  // A tab opened during the idle window should not wait for the slow tick.
+  lastActivity = Date.now();
+  monitor.tick().then(() => {
+    if (monitor.takeViewChange()) broadcast();
+  });
   const beat = setInterval(() => {
     try {
       res.write(': ping\n\n');
@@ -116,6 +135,7 @@ function serveStatic(req, res, pathname) {
 }
 
 async function handle(req, res) {
+  lastActivity = Date.now();
   const url = new URL(req.url, 'http://localhost');
   const { pathname } = url;
 
@@ -136,27 +156,27 @@ async function handle(req, res) {
 
     if (pathname === '/api/trust') {
       const state = monitor.trust(String(body.ip || ''));
-      broadcast();
+      publish();
       return sendJson(res, 200, state);
     }
     if (pathname === '/api/untrust') {
       const state = monitor.untrust(String(body.ip || ''));
-      broadcast();
+      publish();
       return sendJson(res, 200, state);
     }
     if (pathname === '/api/ack') {
       const state = monitor.acknowledge(String(body.key || ''));
-      broadcast();
+      publish();
       return sendJson(res, 200, state);
     }
     if (pathname === '/api/alerts/clear') {
       const state = monitor.clearFeed();
-      broadcast();
+      publish();
       return sendJson(res, 200, state);
     }
     if (pathname === '/api/baseline') {
       const state = monitor.baselineNow();
-      broadcast();
+      publish();
       return sendJson(res, 200, state);
     }
     return sendJson(res, 404, { error: 'unknown action' });
@@ -179,22 +199,26 @@ const server = http.createServer((req, res) => {
 
 async function loop() {
   await monitor.tick();
-  broadcast();
-  setTimeout(loop, POLL_MS).unref?.();
+  // Nothing new to show means nothing on the wire.
+  if (monitor.takeViewChange()) broadcast();
+  const idle = clients.size === 0 && Date.now() - lastActivity > IDLE_AFTER;
+  tickTimer = setTimeout(loop, idle ? IDLE_MS : POLL_MS);
+  tickTimer.unref?.();
 }
 
 server.listen(PORT, HOST, () => {
   const address = server.address();
   const boundPort = typeof address === 'object' && address ? address.port : PORT;
-  monitor.tick().then(() => broadcast());
-  setTimeout(loop, POLL_MS).unref?.();
+  lastActivity = Date.now();
+  loop();
   console.log(
-    `[netwatch] listening on http://${HOST}:${boundPort} (pid ${process.pid}, poll ${POLL_MS}ms)`
+    `[netwatch] listening on http://${HOST}:${boundPort} (pid ${process.pid}, poll ${POLL_MS}ms, idle ${IDLE_MS}ms)`
   );
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
+    if (tickTimer) clearTimeout(tickTimer);
     monitor.save();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 800).unref();

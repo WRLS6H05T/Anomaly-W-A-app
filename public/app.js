@@ -5,7 +5,11 @@ const ui = {
   filter: 'all',
   search: '',
   paused: false,
-  es: null
+  es: null,
+  // Last rendered keys, so an unchanged snapshot does not rebuild the DOM.
+  statsKey: '',
+  connKey: '',
+  alertKey: ''
 };
 
 const el = {
@@ -76,6 +80,9 @@ function directionLabel(c) {
 
 function renderStats() {
   const s = ui.data.stats;
+  const key = `${s.total}|${s.outbound}|${s.inbound}|${s.listeners}|${s.exposed}|${s.loopback}|${s.encrypted}|${s.plaintext}|${s.unknown}|${s.unverified}|${s.trusted}|${s.alerts}|${s.critical}`;
+  if (key === ui.statsKey) return;
+  ui.statsKey = key;
   const cards = [
     {
       cls: 'neutral',
@@ -145,6 +152,10 @@ function endpointCell(c) {
 
 function renderConnections() {
   const all = ui.data.connections;
+  const version = ui.data.version ?? ui.data.at;
+  const key = `${version}|${ui.filter}|${ui.search}|${all.length}`;
+  if (key === ui.connKey) return;
+  ui.connKey = key;
   const visible = all.filter(matchesFilter).slice(0, 400);
   const wrap = el.tableWrap;
   const scrollTop = wrap ? wrap.scrollTop : 0;
@@ -191,7 +202,15 @@ function renderConnections() {
 
 function renderAlerts() {
   const alerts = ui.data.alerts;
+  const key = `${ui.data.version ?? ui.data.at}|${alerts.length}`;
+  if (key !== ui.alertKey) {
+    ui.alertKey = key;
+    paintAlerts(alerts);
+  }
   el.alertCount.textContent = String(alerts.length);
+}
+
+function paintAlerts(alerts) {
   el.emptyAlerts.hidden = alerts.length > 0;
 
   el.alertList.innerHTML = alerts
@@ -330,5 +349,10 @@ el.toggleBtn.addEventListener('click', () => {
 
 el.baselineBtn.addEventListener('click', () => post('/api/baseline'));
 el.clearBtn.addEventListener('click', () => post('/api/alerts/clear'));
+
+// Relative times in the status bar keep moving even when the data does not.
+setInterval(() => {
+  if (ui.data) renderStatus();
+}, 15_000);
 
 connect();
