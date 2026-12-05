@@ -6,6 +6,9 @@ const ui = {
   search: '',
   paused: false,
   es: null,
+  // Fetched from /api/session once per page load; the server rotates it per run.
+  token: '',
+  retryPending: false,
   // Last rendered keys, so an unchanged snapshot does not rebuild the DOM.
   statsKey: '',
   connKey: '',
@@ -269,11 +272,22 @@ function apply(data) {
 
 /* --------------------------------------------------------------------- api */
 
+async function loadToken(force) {
+  if (ui.token && !force) return ui.token;
+  const res = await fetch('/api/session', { cache: 'no-store' });
+  if (!res.ok) throw new Error(`session HTTP ${res.status}`);
+  const body = await res.json();
+  ui.token = body.token || '';
+  if (!ui.token) throw new Error('empty session token');
+  return ui.token;
+}
+
 async function post(path, body) {
   try {
+    const token = await loadToken();
     const res = await fetch(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-AW-Token': token },
       body: JSON.stringify(body || {})
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -283,9 +297,11 @@ async function post(path, body) {
   }
 }
 
-function connect() {
+async function connect() {
   if (ui.es) ui.es.close();
-  const es = new EventSource('/api/stream');
+  // EventSource cannot send headers, so the token rides in the query string.
+  const token = await loadToken();
+  const es = new EventSource(`/api/stream?t=${encodeURIComponent(token)}`);
   ui.es = es;
   es.onmessage = (event) => {
     try {
@@ -297,11 +313,19 @@ function connect() {
   es.onerror = () => {
     el.livePill.classList.add('error');
     el.liveLabel.textContent = 'reconnecting';
+    // A restarted server has a new token, so the old one would be refused
+    // forever: refetch it and reopen the stream instead of retrying blind.
+    if (ui.paused || ui.retryPending) return;
+    ui.retryPending = true;
+    setTimeout(() => {
+      ui.retryPending = false;
+      if (!ui.paused) loadToken(true).then(connect).catch(() => {});
+    }, 3000);
   };
 }
 
 async function refreshOnce() {
-  const res = await fetch('/api/state');
+  const res = await fetch('/api/state', { headers: { 'X-AW-Token': await loadToken() } });
   if (res.ok) apply(await res.json());
 }
 
@@ -355,4 +379,8 @@ setInterval(() => {
   if (ui.data) renderStatus();
 }, 15_000);
 
-connect();
+loadToken()
+  .then(connect)
+  .catch((err) => {
+    el.scanNote.textContent = `cannot reach the monitor: ${err.message}`;
+  });

@@ -1,6 +1,7 @@
 'use strict';
 
 const http = require('node:http');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Monitor } = require('./lib/monitor');
@@ -11,6 +12,17 @@ const HOST = process.env.NETWATCH_HOST || '127.0.0.1';
 const requestedPoll = Number.parseInt(process.env.NETWATCH_POLL_MS ?? '', 10);
 const POLL_MS = Number.isFinite(requestedPoll) && requestedPoll >= 1000 ? requestedPoll : 2500;
 const PUBLIC_DIR = path.join(__dirname, 'public');
+
+// The dashboard is a local page, but "local" is not a security boundary on its
+// own: a site you visit can point its own hostname at 127.0.0.1 (DNS rebinding)
+// and become same-origin with this server, and a plain cross-site POST needs no
+// preflight. So every request has to name a loopback host, a mutation may not
+// carry a foreign Origin, and the API wants a token that only this run knows.
+const TOKEN = crypto.randomBytes(24).toString('hex');
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const HOST_IS_LOOPBACK = LOOPBACK_HOSTS.has(HOST.toLowerCase());
+const HOST_IS_WILDCARD = HOST === '0.0.0.0' || HOST === '::' || HOST === '';
+let originSet = null;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -65,6 +77,62 @@ function readBody(req) {
     });
     req.on('error', reject);
   });
+}
+
+/* ------------------------------------------------------------------ guards */
+
+function boundPort() {
+  const address = server.address();
+  return typeof address === 'object' && address ? address.port : PORT;
+}
+
+function namesAllowed() {
+  const names = new Set(LOOPBACK_HOSTS);
+  // A deliberate NETWATCH_HOST override still works; the wildcard case cannot
+  // be checked by name, and the token is what protects it.
+  if (!HOST_IS_LOOPBACK && !HOST_IS_WILDCARD) names.add(HOST.toLowerCase());
+  return names;
+}
+
+function splitHost(value) {
+  if (!value) return null;
+  const match = /^(\[[0-9a-fA-F:.]+\]|[^:\s]+)(?::(\d+))?$/.exec(value.trim());
+  if (!match) return null;
+  return { name: match[1].toLowerCase(), port: match[2] ? Number(match[2]) : null };
+}
+
+// A rebinding page asks for http://its-own-name:4177, so the Host it sends is
+// the one thing it cannot make look local.
+function hostAllowed(req) {
+  if (HOST_IS_WILDCARD) return true;
+  const host = splitHost(req.headers.host);
+  if (!host) return false;
+  if (!namesAllowed().has(host.name)) return false;
+  return host.port === null || host.port === boundPort();
+}
+
+function originsAllowed() {
+  if (originSet) return originSet;
+  const port = boundPort();
+  originSet = new Set([...namesAllowed()].map((name) => `http://${name}:${port}`));
+  return originSet;
+}
+
+function originAllowed(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true; // curl and other non-browser clients send none
+  return originsAllowed().has(String(origin).toLowerCase());
+}
+
+function tokenOk(req, url) {
+  const given = req.headers['x-aw-token'] || url.searchParams.get('t') || '';
+  if (typeof given !== 'string' || given.length !== TOKEN.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(given), Buffer.from(TOKEN));
+}
+
+function forbid(res, reason) {
+  res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(`Forbidden: ${reason}`);
 }
 
 function broadcast() {
@@ -135,9 +203,22 @@ function serveStatic(req, res, pathname) {
 }
 
 async function handle(req, res) {
-  lastActivity = Date.now();
   const url = new URL(req.url, 'http://localhost');
   const { pathname } = url;
+
+  if (!hostAllowed(req)) return forbid(res, 'host is not loopback');
+  if (!originAllowed(req)) return forbid(res, 'origin is not this dashboard');
+
+  // Only a page served from here can read the token, and only a request that
+  // already carries it reaches the API.
+  if (pathname === '/api/session' && req.method === 'GET') {
+    return sendJson(res, 200, { token: TOKEN, pollMs: POLL_MS });
+  }
+  if (pathname.startsWith('/api/') && !tokenOk(req, url)) {
+    return sendJson(res, 403, { error: 'missing or invalid session token' });
+  }
+
+  lastActivity = Date.now();
 
   if (pathname === '/api/state' && req.method === 'GET') {
     return sendJson(res, 200, monitor.snapshot);
@@ -212,7 +293,7 @@ server.listen(PORT, HOST, () => {
   lastActivity = Date.now();
   loop();
   console.log(
-    `[netwatch] listening on http://${HOST}:${boundPort} (pid ${process.pid}, poll ${POLL_MS}ms, idle ${IDLE_MS}ms)`
+    `[netwatch] listening on http://${HOST}:${boundPort} (pid ${process.pid}, poll ${POLL_MS}ms, idle ${IDLE_MS}ms, api token required)`
   );
 });
 
