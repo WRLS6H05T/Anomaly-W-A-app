@@ -311,7 +311,9 @@ final class Monitor {
         s.dohSeen = dohSeen;
         boolean privateDns = net != null && net.privateDns != null && !"off".equals(net.privateDns);
         List<String> limits = AdBlock.limits(privateDns, net != null && net.ipv6, dotSeen, dohSeen);
-        s.adBlockLimited = s.adBlockOn && !limits.isEmpty();
+        // Nothing is being blocked while the capture is stopped, so "partly blind"
+        // would describe a switch that is not doing anything either way.
+        s.adBlockLimited = s.adBlockOn && DnsVpnService.RUNNING && !limits.isEmpty();
         StringBuilder note = new StringBuilder();
         for (String why : limits) {
             if (note.length() > 0) note.append(" · ");

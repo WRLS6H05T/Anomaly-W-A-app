@@ -1122,11 +1122,13 @@ public class MainActivity extends Activity {
      */
     private View adBlockRow(Monitor.Snapshot s) {
         boolean blind = s.adBlockOn && s.adBlockLimited;
-        int tone = !s.adBlockOn ? MUTED : blind ? WARN : ENC;
+        boolean waiting = s.adBlockOn && !s.dnsRunning;
+        int tone = !s.adBlockOn || waiting ? MUTED : blind ? WARN : ENC;
         LinearLayout row = rowShell(tone);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         String title = !s.adBlockOn ? "Ad blocking is off"
+                : waiting ? "Ad blocking is on · capture is off"
                 : blind ? "Ad blocking is on · partly blind" : "Ad blocking is on";
         box.addView(text(title, 10.5f, tone, true));
 

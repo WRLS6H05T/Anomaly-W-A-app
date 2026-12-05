@@ -99,7 +99,14 @@ final class AdBlock {
      */
     static List<String> limits(boolean privateDns, boolean ipv6, boolean dot, boolean doh) {
         List<String> reasons = new ArrayList<>();
-        if (privateDns) reasons.add("Private DNS is on");
+        if (privateDns) {
+            // A hostname-set Private DNS resolves its resolver through this same
+            // tunnel, so it also shows up as a DoT/DoH sighting later on: one
+            // cause, named once, instead of three names for the same thing.
+            reasons.add("Private DNS is on");
+            if (ipv6) reasons.add("IPv6 traffic bypasses the tunnel");
+            return reasons;
+        }
         if (dot) reasons.add("a DoT resolver was contacted");
         if (doh) reasons.add("DoH hostnames were resolved");
         if (ipv6) reasons.add("IPv6 traffic bypasses the tunnel");

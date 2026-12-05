@@ -126,22 +126,40 @@ final class NetInfo {
      * about lives on the Wi-Fi or cellular network the VPN sits on, which the VPN
      * owner is allowed to inspect.
      */
+    private static final long IPV6_TTL_MS = 30_000;
+    private static boolean ipv6Cached;
+    private static long ipv6At;
+
     private static boolean underlyingIpv6(ConnectivityManager cm) {
+        long now = System.currentTimeMillis();
+        // The snapshot runs every scan; an IPv6 address does not appear and
+        // disappear that fast, and the probe is not free.
+        if (ipv6At != 0 && now - ipv6At < IPV6_TTL_MS) return ipv6Cached;
+        ipv6Cached = probeIpv6(cm);
+        ipv6At = now;
+        return ipv6Cached;
+    }
+
+    private static boolean probeIpv6(ConnectivityManager cm) {
+        boolean inspected = false;
         try {
             for (Network n : cm.getAllNetworks()) {
                 NetworkCapabilities caps = cm.getNetworkCapabilities(n);
                 if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
                 LinkProperties props = cm.getLinkProperties(n);
                 if (props == null) continue;
+                inspected = true;
                 for (LinkAddress link : props.getLinkAddresses()) {
-                    InetAddress address = link.getAddress();
-                    if (isGlobalIpv6(address)) return true;
+                    if (isGlobalIpv6(link.getAddress())) return true;
                 }
             }
         } catch (Exception ignored) {
-            // fall through to the interface scan
+            // nothing usable was described; the interface scan below is the backup
         }
-        return anyInterfaceIpv6();
+        // Only when the build described no network at all. Scanning every
+        // interface can pick up IPv6 that is not on the link the device is
+        // using, which would claim "partly blind" for traffic that never runs.
+        return inspected ? false : anyInterfaceIpv6();
     }
 
     /** Last resort for builds that withhold the underlying network's properties. */
