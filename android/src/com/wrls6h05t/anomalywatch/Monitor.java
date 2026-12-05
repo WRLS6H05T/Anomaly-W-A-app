@@ -87,6 +87,14 @@ final class Monitor {
         long at;
     }
 
+    /** One ad/tracker host the tunnel refused to resolve, with its hit count. */
+    static final class Blocked {
+        String domain = "";
+        String app = "";
+        int count;
+        long at;
+    }
+
     static final class Snapshot {
         List<Alert> alerts = new ArrayList<>();
         List<Conn> conns = new ArrayList<>();
@@ -107,6 +115,9 @@ final class Monitor {
         int appsKnown;
         List<DnsEvent> dns = new ArrayList<>();
         int plaintextDns;
+        List<Blocked> blocked = new ArrayList<>();
+        int adsBlocked;
+        boolean adBlockOn;
         int domainsKnown;
         boolean dnsRunning;
         List<BleScan.Device> ble = new ArrayList<>();
@@ -138,6 +149,8 @@ final class Monitor {
     private final Map<String, Long> domains = new HashMap<>();
     private final List<DnsEvent> dns = new ArrayList<>();
     private int plaintextDns;
+    private final List<Blocked> blockedLog = new ArrayList<>();
+    private int adsBlocked;
     private long dnsQuietUntil;
     private final Map<String, BleScan.Device> ble = new LinkedHashMap<>();
     private final Map<String, Long> bleKnown = new HashMap<>();
@@ -280,6 +293,9 @@ final class Monitor {
         s.apps = new ArrayList<>(apps);
         s.dns = new ArrayList<>(dns);
         s.plaintextDns = plaintextDns;
+        s.blocked = new ArrayList<>(blockedLog);
+        s.adsBlocked = adsBlocked;
+        s.adBlockOn = AdBlock.enabled(ctx);
         s.domainsKnown = domains.size();
         s.dnsRunning = DnsVpnService.RUNNING;
         List<BleScan.Device> heard = new ArrayList<>(ble.values());
@@ -377,6 +393,33 @@ final class Monitor {
                         + "); this domain is not in the baseline.", "");
         feed.add(0, a);
         fresh.add(a);
+    }
+
+    /**
+     * Called by the DNS capture for every lookup it refused to resolve. Blocks
+     * are counted per domain rather than raised as alerts: a page load can ask
+     * for a dozen ad hosts, and a feed that scrolls would never stop.
+     */
+    synchronized void recordBlocked(String domain, String app) {
+        if (domain == null || domain.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        adsBlocked++;
+        Blocked hit = null;
+        for (Blocked b : blockedLog) {
+            if (domain.equals(b.domain)) {
+                hit = b;
+                break;
+            }
+        }
+        if (hit == null) {
+            hit = new Blocked();
+            hit.domain = domain;
+            blockedLog.add(0, hit);
+            while (blockedLog.size() > 60) blockedLog.remove(blockedLog.size() - 1);
+        }
+        hit.count++;
+        hit.at = now;
+        hit.app = app == null || app.isEmpty() ? "unknown app" : app;
     }
 
     /* ------------------------------------------------------------------ flows */
@@ -624,6 +667,8 @@ final class Monitor {
     synchronized void captureStarted() {
         domains.clear();
         dns.clear();
+        blockedLog.clear();
+        adsBlocked = 0;
         plaintextDns = 0;
         dnsQuietUntil = System.currentTimeMillis() + DNS_QUIET_MS;
         // Every app reconnects once the tunnel is up, so those endpoints are

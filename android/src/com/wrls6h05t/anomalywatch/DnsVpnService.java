@@ -262,6 +262,28 @@ public class DnsVpnService extends VpnService implements TcpRelay.Events {
             String domain = questionName(query);
             if (domain.isEmpty()) return;
 
+            byte[] srcIp = {packet[12], packet[13], packet[14], packet[15]};
+            byte[] dstIp = {packet[16], packet[17], packet[18], packet[19]};
+
+            // Ad blocking is a DNS decision, so the client is answered locally
+            // and the lookup is never forwarded: nothing can resolve the host.
+            if (AdBlock.enabled(this) && AdBlock.blocks(domain)) {
+                byte[] local = blockReply(query);
+                if (local != null) {
+                    byte[] blocked = buildResponse(packet, ihl, srcPort, local);
+                    if (blocked != null) {
+                        synchronized (out) {
+                            out.write(blocked);
+                        }
+                        String asked = ownerName(srcIp, srcPort, dstIp, DNS_PORT, 17);
+                        Log.d("anomalywatch", "blocked " + domain + " for " + asked);
+                        Monitor.get(this).recordBlocked(domain, asked);
+                        updateNotification();
+                        return;
+                    }
+                }
+            }
+
             byte[] reply = forward(query, upstream);
             if (reply == null) {
                 Log.w("anomalywatch", "dns forward failed for " + domain);
@@ -277,8 +299,6 @@ public class DnsVpnService extends VpnService implements TcpRelay.Events {
             // Reverse lookups are noise in a per-app view; forward them, don't list them.
             boolean recordable = !domain.endsWith(".in-addr.arpa") && !domain.endsWith(".ip6.arpa");
             if (recordable) {
-                byte[] srcIp = {packet[12], packet[13], packet[14], packet[15]};
-                byte[] dstIp = {packet[16], packet[17], packet[18], packet[19]};
                 String app = ownerName(srcIp, srcPort, dstIp, DNS_PORT, 17);
                 Log.d("anomalywatch", "dns " + domain + " from " + app);
                 Monitor.get(this).recordDns(domain, app, upstream.get(0));
@@ -369,6 +389,46 @@ public class DnsVpnService extends VpnService implements TcpRelay.Events {
         }
         while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
         return (int) (~sum & 0xFFFF);
+    }
+
+    /**
+     * The reply sent instead of a blocked lookup: the query's own header and
+     * question echoed back with QR set and RCODE 3 (NXDOMAIN), so the client
+     * treats the name as not existing and gives up. Returns null if the query
+     * cannot be read, in which case the caller forwards it instead.
+     */
+    static byte[] blockReply(byte[] query) {
+        int end = questionEnd(query);
+        if (end < 0) return null;
+        byte[] out = new byte[end];
+        System.arraycopy(query, 0, out, 0, end);
+        out[2] = (byte) (0x80 | (query[2] & 0x01)); // response, recursion desired kept
+        out[3] = (byte) 0x83; // recursion available, RCODE 3
+        out[6] = 0;
+        out[7] = 0; // answers
+        out[8] = 0;
+        out[9] = 0; // authority
+        out[10] = 0;
+        out[11] = 0; // additional
+        return out;
+    }
+
+    /** Offset just past the first question, or -1 when the packet is not readable. */
+    static int questionEnd(byte[] dns) {
+        if (dns == null || dns.length < 13) return -1;
+        int questions = ((dns[4] & 0xFF) << 8) | (dns[5] & 0xFF);
+        if (questions < 1) return -1;
+        int index = 12;
+        while (index < dns.length) {
+            int length = dns[index] & 0xFF;
+            if ((length & 0xC0) != 0) return -1; // compression in a question
+            index++;
+            if (length == 0) break;
+            index += length;
+            if (index > dns.length) return -1;
+        }
+        index += 4; // qtype + qclass
+        return index <= dns.length ? index : -1;
     }
 
     /** Reads the first question name out of a DNS query. */

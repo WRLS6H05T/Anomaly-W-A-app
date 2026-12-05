@@ -517,7 +517,8 @@ public class MainActivity extends Activity {
             footNote.setTextColor(MUTED_2);
         }
 
-        long stamp = s.updatedAt * 31 + s.alerts.size() * 7 + s.ble.size() * 13 + s.bleRisky + tab;
+        long stamp = s.updatedAt * 31 + s.alerts.size() * 7 + s.ble.size() * 13 + s.bleRisky
+                + tab + s.adsBlocked * 17 + s.blocked.size() + (s.adBlockOn ? 1 : 0);
         if (stamp != lastStamp) {
             lastStamp = stamp;
             rebuildRows();
@@ -544,6 +545,7 @@ public class MainActivity extends Activity {
                 rows.add(hintCard("Capture DNS and flows",
                         "Android does not expose another app's sockets, so tap to relay traffic through a local tunnel: it lists each TCP connection with its app and records the domain of every plaintext DNS lookup.", 2));
             }
+            rows.add(adBlockRow(s));
             if (!s.usageGranted) rows.add(hintCard("Per-app traffic is hidden",
                     "Android only reports other apps' traffic after you grant Usage access. Tap this row, then enable Anomaly Watch."));
             for (Traffic.AppUse a : s.apps) rows.add(appRow(a));
@@ -566,6 +568,10 @@ public class MainActivity extends Activity {
                                 "DNS capture is on. Domains will appear as apps resolve them."));
                     }
                 }
+            }
+            if (!s.blocked.isEmpty()) {
+                rows.add(sectionLabel("BLOCKED · " + s.adsBlocked + " · REFUSED AT DNS"));
+                for (Monitor.Blocked b : s.blocked) rows.add(blockedRow(b));
             }
             if (!s.conns.isEmpty()) {
                 rows.add(sectionLabel("RELAYED FLOWS · " + s.conns.size() + " · "
@@ -1105,6 +1111,72 @@ public class MainActivity extends Activity {
             }
         }));
         return row;
+    }
+
+    /** The switch for the blocklist, with what it has done during this capture. */
+    private View adBlockRow(Monitor.Snapshot s) {
+        int tone = s.adBlockOn ? ENC : MUTED;
+        LinearLayout row = rowShell(tone);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(text(s.adBlockOn ? "Ad blocking is on" : "Ad blocking is off", 10.5f, tone, true));
+
+        String detail;
+        if (!s.adBlockOn) {
+            detail = AdBlock.size() + " ad and tracker hosts resolve normally.";
+        } else if (s.dnsRunning) {
+            detail = s.adsBlocked + (s.adsBlocked == 1 ? " lookup" : " lookups")
+                    + " refused · " + AdBlock.size() + " hosts on the list";
+        } else {
+            detail = "Starts with the capture · " + AdBlock.size() + " hosts on the list";
+        }
+        box.addView(text(detail, 9f, MUTED, false));
+        row.addView(box, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final boolean next = !s.adBlockOn;
+        row.addView(miniButton(s.adBlockOn ? "Turn off" : "Turn on", !s.adBlockOn,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        AdBlock.setEnabled(MainActivity.this, next);
+                        lastStamp = -1;
+                        refresh();
+                    }
+                }));
+        return row;
+    }
+
+    /** One blocked host and how often this capture was asked for it. */
+    private View blockedRow(Monitor.Blocked b) {
+        LinearLayout card = rowShell(WARN);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView domain = text(b.domain, 11.5f, 0xFFDBE7F5, false);
+        domain.setTypeface(Typeface.MONOSPACE);
+        domain.setMaxLines(1);
+        domain.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        left.addView(domain);
+
+        TextView sub = text(b.app + "  ·  " + clock.format(new Date(b.at)), 9f, MUTED_2, false);
+        sub.setTypeface(Typeface.MONOSPACE);
+        sub.setPadding(0, dp(3), 0, 0);
+        sub.setMaxLines(1);
+        sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        left.addView(sub);
+        card.addView(left);
+
+        TextView hits = text("\u00d7" + b.count, 8.5f, WARN, true);
+        hits.setTypeface(Typeface.MONOSPACE);
+        hits.setLetterSpacing(0.1f);
+        hits.setPadding(dp(6), dp(2), dp(6), dp(2));
+        hits.setBackground(chipBg(WARN, 0.09f, 0.28f));
+        hits.setGravity(Gravity.CENTER);
+        card.addView(hits);
+        return card;
     }
 
     private View emptyCard(String title, String detail) {
