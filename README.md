@@ -109,7 +109,7 @@ Requires the Android SDK (build-tools 36.0.0, platform android-34) and any JDK. 
 - Ad blocking is **DNS-level and mild by design**: it only affects plaintext DNS crossing the tunnel, so with **Private DNS** set to a hostname (or DoH/DoT in the app itself) the lookups never arrive and nothing is blocked. A blocked host shows up in the app that asked for it as a failure to resolve, which is the intended behaviour; there is no in-page ad hiding. The list is fixed, so new ad hosts are not blocked until they are added.
 - Encryption is judged from the port knowledge base, not from packet contents — a service on an unusual port reads as *unknown*.
 - Open-Wi-Fi detection (WPA vs. open) needs location permission and a scan, so the app flags *unencrypted DNS* rather than the Wi-Fi cipher.
-- The baseline is behavioural: whatever is already running or connected at first launch counts as known.
+- The baseline is behavioural: whatever is already running or connected at first launch counts as known. Nothing joins it just for having been seen — only the first scan, **Trust** and **Re-baseline** add entries — and an untrusted entry is forgotten after 30 days, so an endpoint that comes back is reported again.
 
 ---
 
@@ -152,7 +152,7 @@ Each scan spawns `netstat` (and occasionally `tasklist`/`ps`), so the interval i
 
 Every scan is evaluated two ways.
 
-**1. Verified vs unverified (behavioural baseline).** The first scan records every remote endpoint and process it can see into a baseline (`data/state.json`). From then on, a connection to an endpoint that was never in the baseline, or a process that was not, is reported as *unverified*. Trusting an endpoint adds it to an allow-list; dismissing an alert mutes that finding; **Re-baseline** treats everything currently visible as known.
+**1. Verified vs unverified (behavioural baseline).** The first scan records every remote endpoint and process it can see into a baseline (`data/state.json`). From then on, a connection to an endpoint that was never in the baseline, or a process that was not, is reported as *unverified*. Trusting an endpoint adds it to an allow-list; dismissing an alert mutes that finding; **Re-baseline** treats everything currently visible as known. A flag is not a promotion: seeing something once never writes it into the baseline, so the same endpoint can be flagged again later. Untrusted endpoints, processes and alert keys are dropped after 30 days, which is what makes that second flag happen.
 
 **2. Encrypted vs unencrypted (port knowledge base).** Each port is classified as TLS, plaintext or unknown from a table of ~70 well-known service ports (`443`, `853`, `5223` → encrypted; `80`, `8080`, `21`, `23`, `143`, `5900` → plaintext). No packet capture is involved, so no admin rights, driver or Npcap is needed.
 
