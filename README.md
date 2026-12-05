@@ -1,4 +1,24 @@
-# Anomaly Watch
+<div align="center">
+
+  <h1>Anomaly Watch</h1>
+
+  <p><b>Android and desktop network monitor that flags unverified network activity and unencrypted data in real time.</b></p>
+
+  <p>
+    <img src="https://img.shields.io/badge/status-active-2EA043?style=flat-square" alt="Status" />
+    <img src="https://img.shields.io/badge/version-2.5-2C2C2C?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/platform-Android%20%C2%B7%20Desktop-007ACC?style=flat-square" alt="Platform" />
+  </p>
+
+  <p>
+    <a href="https://github.com/WRLS6H05T/Anomaly-W-A-app/raw/main/dist/anomaly-watch-2.5.apk"><b>Download APK</b></a> &nbsp;·&nbsp; <a href="#android-app">Android</a> &nbsp;·&nbsp; <a href="#desktop-app">Desktop</a> &nbsp;·&nbsp; <a href="https://github.com/WRLS6H05T/Anomaly-W-A-app/issues">Issues</a>
+  </p>
+
+</div>
+
+---
+
+## Overview
 
 A network monitor that watches live traffic and alerts you when it sees **unverified network activity** or **unencrypted data**. Two builds live in this repo:
 
@@ -9,11 +29,19 @@ A network monitor that watches live traffic and alerts you when it sees **unveri
 
 Both share the same idea: learn what is normal for this device, then flag anything new, and flag anything that is not encrypted.
 
-[![Download APK](https://img.shields.io/badge/download-anomaly--watch--2.5.apk-58A6FF?style=for-the-badge)](https://github.com/WRLS6H05T/Anomaly-W-A-app/raw/main/dist/anomaly-watch-2.5.apk)
+## Contents
+
+- [Overview](#overview)
+- [Install](#install)
+- [Android app](#android-app)
+- [Desktop app](#desktop-app)
+- [Layout](#layout)
+- [Limitations (both builds)](#limitations-both-builds)
+
+## Install
 
 **Direct download (right-click → Save link as, or just open it on the phone):**
 <https://github.com/WRLS6H05T/Anomaly-W-A-app/raw/main/dist/anomaly-watch-2.5.apk>
-
 > `anomaly-watch-2.5.apk` · signed · Android 8.0+ · package `com.wrls6h05t.anomalywatch`
 > SHA-256 `5a14f162e23adb6235fc26ec749d124aecd3c9081b65f0d33db0cc9ae2ea78ca` — compare the file before you install it: `sha256sum anomaly-watch-2.5.apk`, or `certutil -hashfile anomaly-watch-2.5.apk SHA256` on Windows. `android/build.sh` prints the hash of whatever it just signed.
 > The file also lives in the repo at [`dist/anomaly-watch-2.5.apk`](https://github.com/WRLS6H05T/Anomaly-W-A-app/blob/main/dist/anomaly-watch-2.5.apk) — use its **Download** button if the raw link is blocked by your browser.
@@ -225,3 +253,10 @@ dist/anomaly-watch-2.5.apk   signed, installable Android build
 - Port-based encryption classification only — no payload inspection.
 - The baseline is behavioural, not signature-based: anything already running at first launch counts as known, so re-baseline after a deliberate change in your habits.
 - Desktop reverse DNS is best-effort and skipped for private addresses.
+
+
+---
+
+<div align="center">
+  <sub><b>W1R3L3556H05T</b> &nbsp;·&nbsp; <a href="https://fwstore.attaky.com/en/">Attaky</a> &nbsp;·&nbsp; <a href="https://github.com/WRLS6H05T/Anomaly-W-A-app">Repository</a> &nbsp;·&nbsp; <a href="https://github.com/WRLS6H05T/Anomaly-W-A-app/issues">Issues</a></sub>
+</div>
