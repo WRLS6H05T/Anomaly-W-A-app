@@ -1,0 +1,8 @@
+* text=auto eol=lf
+
+# Keep binaries untouched: git must never try to normalise or diff these.
+*.apk      binary
+*.idsig    binary
+*.keystore binary
+*.png      binary
+*.zip      binary

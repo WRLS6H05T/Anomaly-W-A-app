@@ -62,6 +62,12 @@ adb install dist/anomaly-watch-2.5.apk
 
 or copy the APK to the phone and open it (allow installs from unknown sources once).
 
+Before trusting a build, check its SHA-256 against the line above — the release
+keystore is in this repo, so the signature alone does not identify the file (see
+[`SECURITY.md`](SECURITY.md)). A per-release device checklist for the ad-block
+row, Private DNS states and dual-stack behaviour lives in
+[`android/TESTING.md`](android/TESTING.md).
+
 **What it does**
 
 - Measures **per-app traffic** every 4 seconds through `NetworkStatsManager` — bytes up and down per UID over the last two minutes, resolved to an app name. This is the view that works on modern Android without root.
@@ -173,7 +179,7 @@ Then open http://127.0.0.1:4177. Stop it with Ctrl+C.
 | Variable           | Default     | Meaning                       |
 | ------------------ | ----------- | ----------------------------- |
 | `NETWATCH_PORT`    | `4177`      | HTTP port for the dashboard   |
-| `NETWATCH_HOST`    | `127.0.0.1` | Interface to bind             |
+| `NETWATCH_HOST`    | `127.0.0.1` | Interface to bind. Changing it skips the loopback name check, leaving the session token as the only guard |
 | `NETWATCH_POLL_MS` | `2500`      | Scan interval in milliseconds |
 
 Each scan spawns `netstat` (and occasionally `tasklist`/`ps`), so the interval is not free. When no dashboard has been connected for 30 seconds the monitor drops to one scan every 10 seconds (never below that) and keeps learning the baseline; opening the dashboard or calling the API returns it to `NETWATCH_POLL_MS` and triggers an immediate scan. Scans that change nothing are not re-sent to the browser and do not rewrite `data/state.json`.
@@ -248,6 +254,8 @@ android/src/…/WatchService.java  foreground service + notifications
 android/src/…/MainActivity.java  dashboard UI
 android/build.sh             Gradle-free APK build (aapt2 → javac → d8 → apksigner)
 dist/anomaly-watch-2.5.apk   signed, installable Android build
+android/TESTING.md           per-release device checklist for the APK
+SECURITY.md                  trust model, real limits, hash-vs-signature
 ```
 
 ## Limitations (both builds)
@@ -255,6 +263,7 @@ dist/anomaly-watch-2.5.apk   signed, installable Android build
 - Port-based encryption classification only — no payload inspection.
 - The baseline is behavioural, not signature-based: anything already running at first launch counts as known, so re-baseline after a deliberate change in your habits.
 - Desktop reverse DNS is best-effort and skipped for private addresses.
+- The APK's signature is not an identity: `android/release.keystore` is in this repo, so verify the file's SHA-256 instead. [`SECURITY.md`](SECURITY.md) explains what each build can and cannot claim.
 
 ## License
 
