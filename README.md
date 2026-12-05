@@ -8,6 +8,7 @@
     <img src="https://img.shields.io/badge/status-active-2EA043?style=flat-square" alt="Status" />
     <img src="https://img.shields.io/badge/version-2.5-2C2C2C?style=flat-square" alt="Version" />
     <img src="https://img.shields.io/badge/platform-Android%20%C2%B7%20Desktop-007ACC?style=flat-square" alt="Platform" />
+    <img src="https://img.shields.io/badge/license-MIT-6E40C9?style=flat-square" alt="License" />
   </p>
 
   <p>
@@ -37,6 +38,7 @@ Both share the same idea: learn what is normal for this device, then flag anythi
 - [Desktop app](#desktop-app)
 - [Layout](#layout)
 - [Limitations (both builds)](#limitations-both-builds)
+- [License](#license)
 
 ## Install
 
@@ -254,6 +256,9 @@ dist/anomaly-watch-2.5.apk   signed, installable Android build
 - The baseline is behavioural, not signature-based: anything already running at first launch counts as known, so re-baseline after a deliberate change in your habits.
 - Desktop reverse DNS is best-effort and skipped for private addresses.
 
+## License
+
+MIT. The full terms, including the copyright line, are in [LICENSE](LICENSE).
 
 ---
 
