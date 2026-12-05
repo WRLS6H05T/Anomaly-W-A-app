@@ -8,8 +8,8 @@ cd "$(dirname "$0")"
 
 MIN_SDK=26
 TARGET_SDK=34
-VERSION_CODE=13
-VERSION_NAME=2.2
+VERSION_CODE=14
+VERSION_NAME=2.3
 
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$LOCALAPPDATA/Android/Sdk}}"
 # 36.0.0: its d8 handles some generated inner classes that 34.0.0's d8 crashes on.
@@ -84,7 +84,7 @@ echo "== javac"
 find src "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 # -source/-target 8 with the android.jar as bootclasspath is the non-Gradle
 # equivalent of Android's core library, and keeps d8 happy.
-"$JAVAC" -source 8 -target 8 -nowarn -bootclasspath "$ANDROID_JAR" \
+"$JAVAC" -source 8 -target 8 -nowarn -encoding UTF-8 -bootclasspath "$ANDROID_JAR" \
   -d "$OUT/classes" @"$OUT/sources.txt"
 
 echo "== d8"

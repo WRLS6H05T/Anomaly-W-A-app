@@ -118,6 +118,13 @@ final class Monitor {
         List<Blocked> blocked = new ArrayList<>();
         int adsBlocked;
         boolean adBlockOn;
+        /** Forwarded plus refused: every lookup the tunnel actually saw. */
+        int dnsSeen;
+        /** Blocking is on but something on this network keeps lookups away. */
+        boolean adBlockLimited;
+        String adBlockNote = "";
+        boolean dotSeen;
+        boolean dohSeen;
         int domainsKnown;
         boolean dnsRunning;
         List<BleScan.Device> ble = new ArrayList<>();
@@ -151,6 +158,9 @@ final class Monitor {
     private int plaintextDns;
     private final List<Blocked> blockedLog = new ArrayList<>();
     private int adsBlocked;
+    /** Evidence that lookups leave the device by a path the list never sees. */
+    private boolean dotSeen;
+    private boolean dohSeen;
     private long dnsQuietUntil;
     private final Map<String, BleScan.Device> ble = new LinkedHashMap<>();
     private final Map<String, Long> bleKnown = new HashMap<>();
@@ -296,6 +306,18 @@ final class Monitor {
         s.blocked = new ArrayList<>(blockedLog);
         s.adsBlocked = adsBlocked;
         s.adBlockOn = AdBlock.enabled(ctx);
+        s.dnsSeen = plaintextDns + adsBlocked;
+        s.dotSeen = dotSeen;
+        s.dohSeen = dohSeen;
+        boolean privateDns = net != null && net.privateDns != null && !"off".equals(net.privateDns);
+        List<String> limits = AdBlock.limits(privateDns, net != null && net.ipv6, dotSeen, dohSeen);
+        s.adBlockLimited = s.adBlockOn && !limits.isEmpty();
+        StringBuilder note = new StringBuilder();
+        for (String why : limits) {
+            if (note.length() > 0) note.append(" · ");
+            note.append(why);
+        }
+        s.adBlockNote = note.toString();
         s.domainsKnown = domains.size();
         s.dnsRunning = DnsVpnService.RUNNING;
         List<BleScan.Device> heard = new ArrayList<>(ble.values());
@@ -374,6 +396,7 @@ final class Monitor {
         dns.add(0, event);
         while (dns.size() > 60) dns.remove(dns.size() - 1);
         plaintextDns++;
+        if (looksLikeDoh(domain)) dohSeen = true;
 
         boolean known = domains.containsKey(domain);
         domains.put(domain, now);
@@ -432,6 +455,8 @@ final class Monitor {
     synchronized void flowOpened(String key, String ip, int port, String app) {
         if (key == null || ip == null || ip.isEmpty()) return;
         long now = System.currentTimeMillis();
+        // DNS over TLS: the payload is opaque to us, so the lookup is lost too.
+        if (port == 853) dotSeen = true;
 
         Conn c = new Conn();
         c.id = key;
@@ -658,6 +683,22 @@ final class Monitor {
         bleNote = note == null ? "" : note;
     }
 
+    /** Resolver hostnames whose whole purpose is DNS-over-HTTPS. */
+    private static final String[] DOH_HOSTS = {
+            "dns.google", "dns.google.com", "cloudflare-dns.com", "mozilla.cloudflare-dns.com",
+            "chrome.cloudflare-dns.com", "dns.quad9.net", "doh.opendns.com", "dns.nextdns.io",
+            "dns.adguard-dns.com", "doh.dnscrypt.info"
+    };
+
+    private static boolean looksLikeDoh(String domain) {
+        if (domain == null || domain.isEmpty()) return false;
+        String host = domain.toLowerCase(Locale.US);
+        for (String doh : DOH_HOSTS) {
+            if (host.equals(doh) || host.endsWith("." + doh)) return true;
+        }
+        return false;
+    }
+
     private static boolean looksLikePackage(String app) {
         return app != null && app.indexOf('.') > 0
                 && !app.startsWith("uid ") && !"system resolver".equals(app);
@@ -670,6 +711,8 @@ final class Monitor {
         blockedLog.clear();
         adsBlocked = 0;
         plaintextDns = 0;
+        dotSeen = false;
+        dohSeen = false;
         dnsQuietUntil = System.currentTimeMillis() + DNS_QUIET_MS;
         // Every app reconnects once the tunnel is up, so those endpoints are
         // learned quietly instead of arriving as a burst of alerts.

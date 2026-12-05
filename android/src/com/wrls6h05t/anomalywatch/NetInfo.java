@@ -2,6 +2,7 @@ package com.wrls6h05t.anomalywatch;
 
 import android.content.Context;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -10,8 +11,11 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 
+import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /** A fingerprint of the network the device is currently attached to. */
@@ -25,6 +29,8 @@ final class NetInfo {
     String privateDns = "off";
     boolean vpn;
     boolean metered;
+    /** A global IPv6 address is configured, and the tunnel only carries IPv4. */
+    boolean ipv6;
     String fingerprint = "";
 
     static NetInfo snapshot(Context ctx) {
@@ -55,6 +61,8 @@ final class NetInfo {
                     break;
                 }
             }
+
+            info.ipv6 = underlyingIpv6(cm);
 
             if (lp != null) {
                 info.iface = lp.getInterfaceName() == null ? "" : lp.getInterfaceName();
@@ -110,6 +118,53 @@ final class NetInfo {
         return info;
     }
 
+    /**
+     * Whether the network underneath the tunnel carries a global IPv6 address.
+     *
+     * While the capture runs the active network is this app's own IPv4-only VPN,
+     * so its LinkProperties can never show IPv6. The IPv6 the question is really
+     * about lives on the Wi-Fi or cellular network the VPN sits on, which the VPN
+     * owner is allowed to inspect.
+     */
+    private static boolean underlyingIpv6(ConnectivityManager cm) {
+        try {
+            for (Network n : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+                if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+                LinkProperties props = cm.getLinkProperties(n);
+                if (props == null) continue;
+                for (LinkAddress link : props.getLinkAddresses()) {
+                    InetAddress address = link.getAddress();
+                    if (isGlobalIpv6(address)) return true;
+                }
+            }
+        } catch (Exception ignored) {
+            // fall through to the interface scan
+        }
+        return anyInterfaceIpv6();
+    }
+
+    /** Last resort for builds that withhold the underlying network's properties. */
+    private static boolean anyInterfaceIpv6() {
+        try {
+            for (NetworkInterface iface : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!iface.isUp() || iface.isLoopback()) continue;
+                for (InetAddress address : Collections.list(iface.getInetAddresses())) {
+                    if (isGlobalIpv6(address)) return true;
+                }
+            }
+        } catch (Exception ignored) {
+            // no interface detail this run; report no IPv6 rather than guess
+        }
+        return false;
+    }
+
+    private static boolean isGlobalIpv6(InetAddress address) {
+        return address instanceof Inet6Address && !address.isLinkLocalAddress()
+                && !address.isLoopbackAddress() && !address.isAnyLocalAddress()
+                && !address.isMulticastAddress();
+    }
+
     String label() {
         if (ssid != null && !ssid.isEmpty()) return transport + " · " + ssid;
         if (iface != null && !iface.isEmpty()) return transport + " · " + iface;
@@ -134,6 +189,7 @@ final class NetInfo {
         if (iface != null && !iface.isEmpty()) out.add("Interface|" + iface);
         if (gateway != null && !gateway.isEmpty()) out.add("Gateway|" + gateway);
         out.add("DNS servers|" + (dns.isEmpty() ? "none reported" : dns));
+        if (ipv6) out.add("IPv6|present · not captured, the tunnel is IPv4 only");
         out.add("Private DNS|" + ("off".equals(privateDns) ? "off (lookups in clear text)" : privateDns));
         out.add("VPN|" + (vpn ? "active" : "not detected"));
         return out;

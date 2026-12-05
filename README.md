@@ -5,17 +5,17 @@ A network monitor that watches live traffic and alerts you when it sees **unveri
 | Build | What it watches | Where |
 | --- | --- | --- |
 | **Desktop** (`server.js`, `lib/`, `public/`) | This computer's sockets: endpoints, processes, listeners | `http://127.0.0.1:4177` |
-| **Android** (`android/`) | The phone's networks, Bluetooth LE devices (including drone Remote ID) and plaintext DNS, with background alerts | `dist/anomaly-watch-2.2.apk` |
+| **Android** (`android/`) | The phone's networks, Bluetooth LE devices (including drone Remote ID) and plaintext DNS, with background alerts | `dist/anomaly-watch-2.3.apk` |
 
 Both share the same idea: learn what is normal for this device, then flag anything new, and flag anything that is not encrypted.
 
-[![Download APK](https://img.shields.io/badge/download-anomaly--watch--2.1.apk-58A6FF?style=for-the-badge)](https://github.com/WRLS6H05T/Anomaly-W-A-app/raw/main/dist/anomaly-watch-2.2.apk)
+[![Download APK](https://img.shields.io/badge/download-anomaly--watch--2.3.apk-58A6FF?style=for-the-badge)](https://github.com/WRLS6H05T/Anomaly-W-A-app/raw/main/dist/anomaly-watch-2.3.apk)
 
 **Direct download (right-click → Save link as, or just open it on the phone):**
-<https://github.com/WRLS6H05T/Anomaly-W-A-app/raw/main/dist/anomaly-watch-2.2.apk>
+<https://github.com/WRLS6H05T/Anomaly-W-A-app/raw/main/dist/anomaly-watch-2.3.apk>
 
-> `anomaly-watch-2.2.apk` · signed · Android 8.0+ · package `com.wrls6h05t.anomalywatch`
-> The file also lives in the repo at [`dist/anomaly-watch-2.2.apk`](https://github.com/WRLS6H05T/Anomaly-W-A-app/blob/main/dist/anomaly-watch-2.2.apk) — use its **Download** button if the raw link is blocked by your browser.
+> `anomaly-watch-2.3.apk` · signed · Android 8.0+ · package `com.wrls6h05t.anomalywatch`
+> The file also lives in the repo at [`dist/anomaly-watch-2.3.apk`](https://github.com/WRLS6H05T/Anomaly-W-A-app/blob/main/dist/anomaly-watch-2.3.apk) — use its **Download** button if the raw link is blocked by your browser.
 >
 > **First run:** open the **Traffic** tab and tap the first row → enable Usage access for Anomaly Watch. Android does not report other apps' traffic without it, which is why the list can look empty. The **BLE** tab asks for the Bluetooth scan permission once (no location access); after that, nearby advertisements fill the list while the app is open.
 
@@ -23,10 +23,10 @@ Both share the same idea: learn what is normal for this device, then flag anythi
 
 ## Android app
 
-**Install:** sideload `dist/anomaly-watch-2.2.apk` (Android 8.0 or newer):
+**Install:** sideload `dist/anomaly-watch-2.3.apk` (Android 8.0 or newer):
 
 ```bash
-adb install dist/anomaly-watch-2.2.apk
+adb install dist/anomaly-watch-2.3.apk
 ```
 
 or copy the APK to the phone and open it (allow installs from unknown sources once).
@@ -37,7 +37,7 @@ or copy the APK to the phone and open it (allow installs from unknown sources on
 - Lists the phone's **TCP connections from the tunnel itself**, because SELinux keeps `/proc/net/tcp{,6}` away from apps: each relayed flow is reported with its app, remote address, service, plaintext/TLS verdict, risk, open/closed state and the bytes that moved through it. A flow to an endpoint that is not in the baseline raises `unverified-endpoint`.
 - **Scans Bluetooth LE advertisements and rates every device it hears.** Passive scanning only — nothing is connected, paired or written to. Each device gets a vulnerability report over the advertisement itself: open UART bridges (Nordic UART, HM‑10/FFE0/FFF0), HID devices that may accept any host, tracker and beacon formats (Apple Find My, iBeacon, Samsung tags, Eddystone), health sensors served without a bond, fixed public addresses, and the plaintext payload anyone in range can read. A new device lands in the alert feed; its row opens the full report with what to check. Scanning runs while the dashboard is open and stops when you leave it.
 - **Detects drone Remote ID over Bluetooth** (ASTM F3411 / EN 4709-002). It decodes the Open Drone ID service data on UUID `0xFFFA` — the app code `0x0D`, the rolling counter, and the Basic ID, Location/Vector, System and Operator ID messages, including Bluetooth 5 extended-advertising message packs — and merges the rotating messages into one drone record: serial or CAA registration, aircraft type, airborne/ground status, position, geodetic altitude, height above takeoff, speed and heading, plus the **operator location** and the area the drone is limited to. Drones get their own section at the top of the BLE tab, a `REMOTE ID` badge, and a `drone-remote-id` alert that fills in the identity as further messages arrive.
-- **Blocks a small set of ad and tracker hosts at the DNS step.** While the capture is running, a plaintext lookup for a host on a built-in list (`doubleclick.net`, `googlesyndication.com`, the usual exchanges, mobile ad SDKs and attribution trackers — 59 entries) is answered `NXDOMAIN` locally and never forwarded, so nothing on the device or upstream can resolve it. The list is a fixed data set in `AdBlock.java`, nothing is downloaded, and the switch lives at the top of the **Traffic** tab with the number of refused lookups and a per-host list. It is deliberately mild: only hosts that exist to serve ads or measure people are listed, so a site that serves its own ads keeps working, and sign-in, content and update domains are untouched.
+- **Blocks a small set of ad and tracker hosts at the DNS step.** While the capture is running, a plaintext lookup for a host on a built-in list (`doubleclick.net`, `googlesyndication.com`, the usual exchanges, mobile ad SDKs and attribution trackers — 59 entries) is answered `NXDOMAIN` locally and never forwarded, so nothing on the device or upstream can resolve it. The list is a fixed data set in `AdBlock.java`, nothing is downloaded, and the switch lives at the top of the **Traffic** tab with the number of refused lookups and a per-host list. The row also says whether blocking can see anything on this network at all: **Private DNS**, a DoT/DoH resolver and **IPv6** each carry lookups past the tunnel, and when one of them is in play the row reads *partly blind* and names it instead of showing a confident zero. It reports lookups **seen** against **refused**, so a zero count is explainable rather than mysterious. It is deliberately mild: only hosts that exist to serve ads or measure people are listed, so a site that serves its own ads keeps working, and sign-in, content and update domains are untouched.
 - **Relays traffic through a local VpnService** so the clear parts of a connection become visible without root: the tunnel takes the whole IPv4 table, every flow is replayed to its real destination over a socket the VPN protects, and the domain of each **plaintext DNS lookup** is recorded on the way through. TCP payloads are forwarded untouched — no TLS or HTTP inspection. The first two minutes after capture starts only build the domain baseline, so a fresh start does not flood the feed with alerts. The capture is a foreground service with its own notification, so Android keeps it running after you leave the app; it re-arms itself on the next launch once the tunnel has been approved, and **Stop** at the top of the Traffic tab shuts it down until you start it again.
 - Fingerprints the network it is attached to (transport, SSID/interface, gateway, DNS servers, Private DNS, VPN, metered) and remembers the ones it has seen.
 - Runs in a foreground service, so it keeps watching while the app is closed, and posts a notification for high/critical findings.
@@ -88,7 +88,7 @@ Remote ID is a legal broadcast, not a weakness of the link, so it does not raise
 **Build it yourself** (no Gradle needed — the script drives aapt2, javac, d8, zipalign and apksigner directly):
 
 ```bash
-bash android/build.sh        # writes ../dist/anomaly-watch-2.2.apk
+bash android/build.sh        # writes ../dist/anomaly-watch-2.3.apk
 ```
 
 Requires the Android SDK (build-tools 36.0.0, platform android-34) and any JDK. `android/release.keystore` signs the APK (alias and passwords: `anomalywatch`); keep it if you want later builds to install over this one.
@@ -177,8 +177,11 @@ Alerts are deduplicated, persisted, and survive restarts until dismissed or clea
 
 ### HTTP API
 
+Every route needs the run's token, sent as `X-AW-Token` or as `?t=` (which is how the stream gets it, since `EventSource` cannot set headers). The dashboard fetches it from `/api/session` on load. Requests must also carry a loopback `Host` (unless you bind `NETWATCH_HOST` somewhere else on purpose, in which case the token is what protects it), and a request with a foreign `Origin` is refused — that is what stops a page you visit from reading the snapshot through DNS rebinding or clearing the feed with a cross-site POST. After a restart the token changes, so re-read `/api/session`.
+
 | Route | Method | Purpose |
 | --- | --- | --- |
+| `/api/session` | GET | This run's token (no token required) |
 | `/api/state` | GET | Current snapshot (stats, connections, alerts) |
 | `/api/stream` | GET | SSE stream of snapshots every poll |
 | `/api/trust` | POST `{ ip }` | Trust an endpoint |
@@ -213,7 +216,7 @@ android/src/…/Monitor.java   baseline, alert rules, JSON persistence
 android/src/…/WatchService.java  foreground service + notifications
 android/src/…/MainActivity.java  dashboard UI
 android/build.sh             Gradle-free APK build (aapt2 → javac → d8 → apksigner)
-dist/anomaly-watch-2.2.apk   signed, installable Android build
+dist/anomaly-watch-2.3.apk   signed, installable Android build
 ```
 
 ## Limitations (both builds)

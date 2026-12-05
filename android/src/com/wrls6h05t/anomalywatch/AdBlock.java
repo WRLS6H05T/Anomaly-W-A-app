@@ -2,7 +2,9 @@ package com.wrls6h05t.anomalywatch;
 
 import android.content.Context;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -85,5 +87,31 @@ final class AdBlock {
     /** How many hosts the list carries, shown in the dashboard. */
     static int size() {
         return HOSTS.size();
+    }
+
+    /**
+     * Why a switch that is "on" may still be doing nothing, most fixable first.
+     *
+     * Blocking is a decision made on a plaintext lookup inside the tunnel, so
+     * anything that moves lookups elsewhere (Private DNS/DoT, an app's own DoH)
+     * or out of the IPv4 tunnel is invisible here. An empty list means every
+     * lookup the device makes is passing the list.
+     */
+    static List<String> limits(boolean privateDns, boolean ipv6, boolean dot, boolean doh) {
+        List<String> reasons = new ArrayList<>();
+        if (privateDns) reasons.add("Private DNS is on");
+        if (dot) reasons.add("a DoT resolver was contacted");
+        if (doh) reasons.add("DoH hostnames were resolved");
+        if (ipv6) reasons.add("IPv6 traffic bypasses the tunnel");
+        return reasons;
+    }
+
+    /** "42 lookups seen · 7 refused · 59 hosts on the list" */
+    static String summary(int seen, int refused, int hosts) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(seen).append(seen == 1 ? " lookup seen" : " lookups seen");
+        sb.append(" · ").append(refused).append(" refused");
+        sb.append(" · ").append(hosts).append(hosts == 1 ? " host on the list" : " hosts on the list");
+        return sb.toString();
     }
 }

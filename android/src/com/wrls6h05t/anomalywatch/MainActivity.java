@@ -518,7 +518,9 @@ public class MainActivity extends Activity {
         }
 
         long stamp = s.updatedAt * 31 + s.alerts.size() * 7 + s.ble.size() * 13 + s.bleRisky
-                + tab + s.adsBlocked * 17 + s.blocked.size() + (s.adBlockOn ? 1 : 0);
+                + tab + s.adsBlocked * 17 + s.blocked.size() + (s.adBlockOn ? 1 : 0)
+                + s.dnsSeen * 3 + (s.adBlockLimited ? 2 : 0) + (s.dotSeen ? 4 : 0)
+                + (s.dohSeen ? 8 : 0) + ((s.net != null && s.net.ipv6) ? 16 : 0);
         if (stamp != lastStamp) {
             lastStamp = stamp;
             rebuildRows();
@@ -1113,24 +1115,39 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    /** The switch for the blocklist, with what it has done during this capture. */
+    /**
+     * The switch for the blocklist, with what it has done during this capture and
+     * whether it is even able to see the lookups on this network. "On" alone is a
+     * claim; Private DNS, DoT/DoH and IPv6 can all keep the list out of the path.
+     */
     private View adBlockRow(Monitor.Snapshot s) {
-        int tone = s.adBlockOn ? ENC : MUTED;
+        boolean blind = s.adBlockOn && s.adBlockLimited;
+        int tone = !s.adBlockOn ? MUTED : blind ? WARN : ENC;
         LinearLayout row = rowShell(tone);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.addView(text(s.adBlockOn ? "Ad blocking is on" : "Ad blocking is off", 10.5f, tone, true));
+        String title = !s.adBlockOn ? "Ad blocking is off"
+                : blind ? "Ad blocking is on · partly blind" : "Ad blocking is on";
+        box.addView(text(title, 10.5f, tone, true));
 
         String detail;
         if (!s.adBlockOn) {
             detail = AdBlock.size() + " ad and tracker hosts resolve normally.";
-        } else if (s.dnsRunning) {
-            detail = s.adsBlocked + (s.adsBlocked == 1 ? " lookup" : " lookups")
-                    + " refused · " + AdBlock.size() + " hosts on the list";
-        } else {
+        } else if (!s.dnsRunning) {
             detail = "Starts with the capture · " + AdBlock.size() + " hosts on the list";
+        } else {
+            String counts = AdBlock.summary(s.dnsSeen, s.adsBlocked, AdBlock.size());
+            detail = blind ? counts : s.dnsSeen == 0
+                    ? counts + " · no plaintext lookup yet — if that stays at zero while you browse,"
+                            + " the lookups are leaving by another path" : counts;
         }
-        box.addView(text(detail, 9f, MUTED, false));
+        box.addView(text(detail, 9f, blind ? WARN : MUTED, false));
+        if (blind) {
+            TextView why = text(s.adBlockNote
+                    + " · lookups on those paths are neither seen nor refused.", 9f, MUTED, false);
+            why.setPadding(0, dp(3), 0, 0);
+            box.addView(why);
+        }
         row.addView(box, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final boolean next = !s.adBlockOn;
