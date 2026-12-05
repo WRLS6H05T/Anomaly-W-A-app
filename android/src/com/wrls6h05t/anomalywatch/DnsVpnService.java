@@ -261,6 +261,10 @@ public class DnsVpnService extends VpnService implements TcpRelay.Events {
             System.arraycopy(packet, payloadOffset, query, 0, payloadLength);
             String domain = questionName(query);
             if (domain.isEmpty()) return;
+            Monitor monitor = Monitor.get(this);
+            // Counted here, before anything decides to block it or whether it is
+            // worth recording, so the dashboard's "seen" means what it says.
+            monitor.recordQuestion();
 
             byte[] srcIp = {packet[12], packet[13], packet[14], packet[15]};
             byte[] dstIp = {packet[16], packet[17], packet[18], packet[19]};
@@ -277,7 +281,7 @@ public class DnsVpnService extends VpnService implements TcpRelay.Events {
                         }
                         String asked = ownerName(srcIp, srcPort, dstIp, DNS_PORT, 17);
                         Log.d("anomalywatch", "blocked " + domain + " for " + asked);
-                        Monitor.get(this).recordBlocked(domain, asked);
+                        monitor.recordBlocked(domain, asked);
                         updateNotification();
                         return;
                     }
@@ -301,7 +305,7 @@ public class DnsVpnService extends VpnService implements TcpRelay.Events {
             if (recordable) {
                 String app = ownerName(srcIp, srcPort, dstIp, DNS_PORT, 17);
                 Log.d("anomalywatch", "dns " + domain + " from " + app);
-                Monitor.get(this).recordDns(domain, app, upstream.get(0));
+                monitor.recordDns(domain, app, upstream.get(0));
                 updateNotification();
             }
         } catch (Exception ignored) {

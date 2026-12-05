@@ -8,8 +8,8 @@ cd "$(dirname "$0")"
 
 MIN_SDK=26
 TARGET_SDK=34
-VERSION_CODE=15
-VERSION_NAME=2.4
+VERSION_CODE=16
+VERSION_NAME=2.5
 
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$LOCALAPPDATA/Android/Sdk}}"
 # 36.0.0: its d8 handles some generated inner classes that 34.0.0's d8 crashes on.

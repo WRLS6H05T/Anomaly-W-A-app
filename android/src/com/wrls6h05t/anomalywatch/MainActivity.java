@@ -519,8 +519,8 @@ public class MainActivity extends Activity {
 
         long stamp = s.updatedAt * 31 + s.alerts.size() * 7 + s.ble.size() * 13 + s.bleRisky
                 + tab + s.adsBlocked * 17 + s.blocked.size() + (s.adBlockOn ? 1 : 0)
-                + s.dnsSeen * 3 + (s.adBlockLimited ? 2 : 0) + (s.dotSeen ? 4 : 0)
-                + (s.dohSeen ? 8 : 0) + ((s.net != null && s.net.ipv6) ? 16 : 0);
+                // The note already changes with the IPv6 signal it names.
+                + s.dnsSeen * 3 + s.adBlockNote.hashCode();
         if (stamp != lastStamp) {
             lastStamp = stamp;
             rebuildRows();
@@ -559,16 +559,8 @@ public class MainActivity extends Activity {
                 rows.add(sectionLabel("PLAINTEXT DNS · " + s.plaintextDns));
                 for (Monitor.DnsEvent e : s.dns) rows.add(dnsRow(e));
                 if (s.dns.isEmpty()) {
-                    String privateDns = s.net == null ? null : s.net.privateDns;
-                    boolean doh = privateDns != null && !privateDns.isEmpty()
-                            && !"off".equals(privateDns);
-                    if (doh) {
-                        rows.add(hintCard("Private DNS is on",
-                                "Name lookups leave encrypted (" + privateDns + "), so the tunnel sees none of them. Switch Private DNS to Off to record domains.", 3));
-                    } else {
-                        rows.add(emptyCard("No lookups yet",
-                                "DNS capture is on. Domains will appear as apps resolve them."));
-                    }
+                    rows.add(emptyCard("No lookups yet",
+                            "DNS capture is on. Domains will appear as apps resolve them."));
                 }
             }
             if (!s.blocked.isEmpty()) {
@@ -1067,7 +1059,7 @@ public class MainActivity extends Activity {
         return hintCard(title, detail, 1);
     }
 
-    /** action 1 = usage access settings, action 2 = start the DNS capture. */
+    /** action 2 = start the DNS capture, 4 = Bluetooth, 5 = BLE permission, anything else = usage access. */
     private View hintCard(String title, String detail, final int action) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -1087,10 +1079,9 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 if (action == 2) startDnsCapture();
-                else if (action == 3) openPrivateDns();
                 else if (action == 4) openBluetoothSettings();
                 else if (action == 5) askForBlePermission();
-                else if (action == 1) openUsageSettings();
+                else openUsageSettings();
             }
         });
         return card;
@@ -1121,7 +1112,9 @@ public class MainActivity extends Activity {
      * claim; Private DNS, DoT/DoH and IPv6 can all keep the list out of the path.
      */
     private View adBlockRow(Monitor.Snapshot s) {
-        boolean blind = s.adBlockOn && s.adBlockLimited;
+        // "Partly blind" is a claim about blocking that is actually running: with
+        // the capture stopped nothing is blocked, and the title says so instead.
+        boolean blind = s.adBlockOn && s.dnsRunning && !s.adBlockNote.isEmpty();
         boolean waiting = s.adBlockOn && !s.dnsRunning;
         int tone = !s.adBlockOn || waiting ? MUTED : blind ? WARN : ENC;
         LinearLayout row = rowShell(tone);
@@ -1138,7 +1131,7 @@ public class MainActivity extends Activity {
         } else if (!s.dnsRunning) {
             detail = "Starts with the capture · " + AdBlock.size() + " hosts on the list";
         } else {
-            String counts = AdBlock.summary(s.dnsSeen, s.adsBlocked, AdBlock.size());
+            String counts = AdBlock.summary(s.dnsSeen, s.adsBlocked);
             detail = blind ? counts : s.dnsSeen == 0
                     ? counts + " · no plaintext lookup yet — if that stays at zero while you browse,"
                             + " the lookups are leaving by another path" : counts;
@@ -1470,18 +1463,6 @@ public class MainActivity extends Activity {
             }
         }
         handler.postDelayed(refreshLoop, 400);
-    }
-
-    private void openPrivateDns() {
-        try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                startActivity(new Intent("android.settings.PRIVATE_DNS_SETTINGS"));
-            } else {
-                startActivity(new Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS));
-            }
-        } catch (Exception ignored) {
-            // no settings activity available
-        }
     }
 
     private void openBluetoothSettings() {

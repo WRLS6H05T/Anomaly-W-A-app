@@ -2,9 +2,7 @@ package com.wrls6h05t.anomalywatch;
 
 import android.content.Context;
 
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -94,28 +92,33 @@ final class AdBlock {
      *
      * Blocking is a decision made on a plaintext lookup inside the tunnel, so
      * anything that moves lookups elsewhere (Private DNS/DoT, an app's own DoH)
-     * or out of the IPv4 tunnel is invisible here. An empty list means every
+     * or out of the IPv4 tunnel is invisible here. An empty sentence means every
      * lookup the device makes is passing the list.
      */
-    static List<String> limits(boolean privateDns, boolean ipv6, boolean dot, boolean doh) {
-        List<String> reasons = new ArrayList<>();
+    static String limits(boolean privateDns, boolean ipv6, boolean dot, boolean doh) {
+        StringBuilder sb = new StringBuilder();
         if (privateDns) {
             // A hostname-set Private DNS resolves its resolver through this same
             // tunnel, so it also shows up as a DoT/DoH sighting later on: one
             // cause, named once, instead of three names for the same thing.
-            reasons.add("Private DNS is on");
-            if (ipv6) reasons.add("IPv6 traffic bypasses the tunnel");
-            return reasons;
+            add(sb, "Private DNS is on");
+        } else {
+            if (dot) add(sb, "a DoT resolver was contacted");
+            if (doh) add(sb, "DoH hostnames were resolved");
         }
-        if (dot) reasons.add("a DoT resolver was contacted");
-        if (doh) reasons.add("DoH hostnames were resolved");
-        if (ipv6) reasons.add("IPv6 traffic bypasses the tunnel");
-        return reasons;
+        if (ipv6) add(sb, "IPv6 traffic bypasses the tunnel");
+        return sb.toString();
+    }
+
+    private static void add(StringBuilder sb, String why) {
+        if (sb.length() > 0) sb.append(" · ");
+        sb.append(why);
     }
 
     /** "42 lookups seen · 7 refused · 59 hosts on the list" */
-    static String summary(int seen, int refused, int hosts) {
+    static String summary(int seen, int refused) {
         StringBuilder sb = new StringBuilder();
+        int hosts = HOSTS.size();
         sb.append(seen).append(seen == 1 ? " lookup seen" : " lookups seen");
         sb.append(" · ").append(refused).append(" refused");
         sb.append(" · ").append(hosts).append(hosts == 1 ? " host on the list" : " hosts on the list");

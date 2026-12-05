@@ -178,9 +178,12 @@ final class NetInfo {
     }
 
     private static boolean isGlobalIpv6(InetAddress address) {
-        return address instanceof Inet6Address && !address.isLinkLocalAddress()
-                && !address.isLoopbackAddress() && !address.isAnyLocalAddress()
-                && !address.isMulticastAddress();
+        if (!(address instanceof Inet6Address)) return false;
+        if (address.isLinkLocalAddress() || address.isLoopbackAddress()
+                || address.isAnyLocalAddress() || address.isMulticastAddress()) return false;
+        // fc00::/7 is unique-local: it never routes off the link, so counting it
+        // would call a network blind for IPv6 that carries none of its traffic.
+        return (address.getAddress()[0] & 0xFE) != 0xFC;
     }
 
     String label() {
@@ -207,7 +210,8 @@ final class NetInfo {
         if (iface != null && !iface.isEmpty()) out.add("Interface|" + iface);
         if (gateway != null && !gateway.isEmpty()) out.add("Gateway|" + gateway);
         out.add("DNS servers|" + (dns.isEmpty() ? "none reported" : dns));
-        if (ipv6) out.add("IPv6|present · not captured, the tunnel is IPv4 only");
+        // True whether or not the capture is running, and whoever runs the VPN.
+        if (ipv6) out.add("IPv6|present · only IPv4 flows are relayed");
         out.add("Private DNS|" + ("off".equals(privateDns) ? "off (lookups in clear text)" : privateDns));
         out.add("VPN|" + (vpn ? "active" : "not detected"));
         return out;

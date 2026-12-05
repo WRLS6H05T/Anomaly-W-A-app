@@ -118,13 +118,10 @@ final class Monitor {
         List<Blocked> blocked = new ArrayList<>();
         int adsBlocked;
         boolean adBlockOn;
-        /** Forwarded plus refused: every lookup the tunnel actually saw. */
+        /** Every question the capture handled, refused ones included. */
         int dnsSeen;
-        /** Blocking is on but something on this network keeps lookups away. */
-        boolean adBlockLimited;
+        /** Why blocking cannot see every lookup on this network; empty when it can. */
         String adBlockNote = "";
-        boolean dotSeen;
-        boolean dohSeen;
         int domainsKnown;
         boolean dnsRunning;
         List<BleScan.Device> ble = new ArrayList<>();
@@ -156,6 +153,8 @@ final class Monitor {
     private final Map<String, Long> domains = new HashMap<>();
     private final List<DnsEvent> dns = new ArrayList<>();
     private int plaintextDns;
+    /** All questions seen, including reverse lookups and the ones refused. */
+    private int dnsSeen;
     private final List<Blocked> blockedLog = new ArrayList<>();
     private int adsBlocked;
     /** Evidence that lookups leave the device by a path the list never sees. */
@@ -306,20 +305,9 @@ final class Monitor {
         s.blocked = new ArrayList<>(blockedLog);
         s.adsBlocked = adsBlocked;
         s.adBlockOn = AdBlock.enabled(ctx);
-        s.dnsSeen = plaintextDns + adsBlocked;
-        s.dotSeen = dotSeen;
-        s.dohSeen = dohSeen;
+        s.dnsSeen = dnsSeen;
         boolean privateDns = net != null && net.privateDns != null && !"off".equals(net.privateDns);
-        List<String> limits = AdBlock.limits(privateDns, net != null && net.ipv6, dotSeen, dohSeen);
-        // Nothing is being blocked while the capture is stopped, so "partly blind"
-        // would describe a switch that is not doing anything either way.
-        s.adBlockLimited = s.adBlockOn && DnsVpnService.RUNNING && !limits.isEmpty();
-        StringBuilder note = new StringBuilder();
-        for (String why : limits) {
-            if (note.length() > 0) note.append(" · ");
-            note.append(why);
-        }
-        s.adBlockNote = note.toString();
+        s.adBlockNote = AdBlock.limits(privateDns, net != null && net.ipv6, dotSeen, dohSeen);
         s.domainsKnown = domains.size();
         s.dnsRunning = DnsVpnService.RUNNING;
         List<BleScan.Device> heard = new ArrayList<>(ble.values());
@@ -687,7 +675,7 @@ final class Monitor {
 
     /** Resolver hostnames whose whole purpose is DNS-over-HTTPS. */
     private static final String[] DOH_HOSTS = {
-            "dns.google", "dns.google.com", "cloudflare-dns.com", "mozilla.cloudflare-dns.com",
+            "dns.google", "cloudflare-dns.com", "mozilla.cloudflare-dns.com",
             "chrome.cloudflare-dns.com", "dns.quad9.net", "doh.opendns.com", "dns.nextdns.io",
             "dns.adguard-dns.com", "doh.dnscrypt.info"
     };
@@ -706,6 +694,11 @@ final class Monitor {
                 && !app.startsWith("uid ") && !"system resolver".equals(app);
     }
 
+    /** Every question the capture handled, before anything decides what to keep. */
+    synchronized void recordQuestion() {
+        dnsSeen++;
+    }
+
     /** DNS events and flows are session-only, so starting capture resets them. */
     synchronized void captureStarted() {
         domains.clear();
@@ -713,6 +706,7 @@ final class Monitor {
         blockedLog.clear();
         adsBlocked = 0;
         plaintextDns = 0;
+        dnsSeen = 0;
         dotSeen = false;
         dohSeen = false;
         dnsQuietUntil = System.currentTimeMillis() + DNS_QUIET_MS;
