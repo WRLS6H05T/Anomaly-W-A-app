@@ -15,6 +15,7 @@ Both share the same idea: learn what is normal for this device, then flag anythi
 <https://github.com/WRLS6H05T/Anomaly-W-A-app/raw/main/dist/anomaly-watch-2.5.apk>
 
 > `anomaly-watch-2.5.apk` · signed · Android 8.0+ · package `com.wrls6h05t.anomalywatch`
+> SHA-256 `5a14f162e23adb6235fc26ec749d124aecd3c9081b65f0d33db0cc9ae2ea78ca` — compare the file before you install it: `sha256sum anomaly-watch-2.5.apk`, or `certutil -hashfile anomaly-watch-2.5.apk SHA256` on Windows. `android/build.sh` prints the hash of whatever it just signed.
 > The file also lives in the repo at [`dist/anomaly-watch-2.5.apk`](https://github.com/WRLS6H05T/Anomaly-W-A-app/blob/main/dist/anomaly-watch-2.5.apk) — use its **Download** button if the raw link is blocked by your browser.
 >
 > **First run:** open the **Traffic** tab and tap the first row → enable Usage access for Anomaly Watch. Android does not report other apps' traffic without it, which is why the list can look empty. The **BLE** tab asks for the Bluetooth scan permission once (no location access); after that, nearby advertisements fill the list while the app is open.

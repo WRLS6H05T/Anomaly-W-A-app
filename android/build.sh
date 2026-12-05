@@ -118,3 +118,14 @@ APK="../dist/anomaly-watch-$VERSION_NAME.apk"
 echo "== verify"
 "$JAVA" -jar "$BT/lib/apksigner.jar" verify --print-certs "$APK" | head -4
 ls -lh "$APK"
+
+# The README quotes this next to the download link, so the build prints it.
+echo "== sha256"
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+elif command -v shasum >/dev/null 2>&1; then
+  SHA=$(shasum -a 256 "$APK" | cut -d' ' -f1)
+else
+  SHA="(no sha256 tool found)"
+fi
+echo "SHA-256  $SHA"
